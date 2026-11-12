@@ -46,6 +46,9 @@ public:
     ~RawImage();
 
     int loadRaw(bool loadData, unsigned int imageNum = 0, bool closeFile = true, ProgressListener *plistener = nullptr, double progressRange = 1.0);
+    // After loadRaw(false): whether geometry survives the pixel loading path.
+    // Conservative: no dcraw fallback, multiframe, special sensors or raw_crop.
+    bool supportsMetadataGeometry() const;
     void get_colorsCoeff(float* pre_mul_, float* scale_mul_, float* cblack_, bool forceAutoWB);
     void set_prefilters()
     {

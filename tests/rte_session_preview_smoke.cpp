@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-static_assert(RTE_RAW_SESSION_API_VERSION == 5 && RTE_API_VERSION == 2, "ABI version");
+static_assert(RTE_RAW_SESSION_API_VERSION == 6 && RTE_API_VERSION == 2, "ABI version");
 static_assert(sizeof(rte_linear_rgb_view) == 40, "existing arm64 linear ABI");
 static_assert(sizeof(rte_raw_session_dimensions) == 32, "V4 geometry ABI");
 

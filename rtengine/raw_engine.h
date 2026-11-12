@@ -60,6 +60,20 @@ int RAWENGINE_API rte_raw_source_session_open(const char* filename,
                                              const rte_decode_options* options,
                                              rte_raw_session** out);
 
+// V6 metadata-only query: no InitialImage, unpack, demosaic or session creation.
+// Init must precede the call. Options/lens validation matches source-session open;
+// scale is validated but dimensions are always native, even for preview options.
+// Does not promise that a later source open/finish supports the chosen pipeline.
+// Rules requiring InitialImage, decoder-dependent geometry and multiframe files
+// fail closed (-2). RAW contents are identified regardless of filename suffix,
+// as with source open. NULL options means FULL/default demosaic/no lens override.
+// -1 invalid arguments/struct size; -2 unsupported/load/internal failure.
+// On failure clears known fields within caller size, preserves struct_size and
+// oversized tails. On success publishes the complete snapshot under engine lock.
+int RAWENGINE_API rte_raw_source_get_metadata(const char* filename,
+                                             const rte_decode_options* options,
+                                             rte_raw_source_metadata* out);
+
 // V2 per-handle stage query, without extending rte_linear_rgb_view.
 // Returns 0 on success, -1 for invalid arguments/handle, -2 on internal failure.
 // When out is non-NULL it is set to UNKNOWN on failure. Optional consumers must

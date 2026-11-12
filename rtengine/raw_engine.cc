@@ -2,6 +2,7 @@
 // Ported to use RawTherapee's own libraw and App/Options infrastructure.
 
 #include "raw_engine.h"
+#include "rawimage.h"
 #include "working_image_session.h"
 #include "simpleprocess_geometry.h"
 #include "rawperf.h"
@@ -217,13 +218,17 @@ struct ModelRule {
     std::function<bool(const DecodeCtx&)> match;
     std::function<void(const DecodeCtx&, rtengine::procparams::ProcParams&)> apply;
     int priority = 0;
+    // Opt in only after auditing the ENTIRE apply callback and its callees:
+    // no InitialImage access, pixel loads, or geometry inferred from pixels.
+    bool metadataSafe = false;
 
     ModelRule() = default;
 
     ModelRule(std::function<bool(const DecodeCtx&)> m,
               std::function<void(const DecodeCtx&, rtengine::procparams::ProcParams&)> a,
-              int p)
-        : match(std::move(m)), apply(std::move(a)), priority(p) {}
+              int p, bool metadataSafe_ = false)
+        : match(std::move(m)), apply(std::move(a)), priority(p),
+          metadataSafe(metadataSafe_) {}
 };
 
 std::vector<ModelRule>& model_rules()
@@ -1718,7 +1723,7 @@ void build_rules() {
             use_fast_demosaic(p);
             set_dirpyr_denoise(p);
         },
-        100);
+        100, true);
     // 规则 1：EOS R6m2
     _model_rules.emplace_back(
         [](const DecodeCtx& c){ return ieq(c.model, "EOS R6m2"); },
@@ -3371,7 +3376,8 @@ void apply_default_rule(const DecodeCtx& ctx,
 
 }
 
-void apply_rules(const DecodeCtx& ctx, rtengine::procparams::ProcParams& p) {
+bool apply_rules(const DecodeCtx& ctx, rtengine::procparams::ProcParams& p,
+                 bool metadataOnly = false) {
     // std::vector<const ModelRule*> ordered;
     // ordered.reserve(rules.size());
     // for (auto& r : rules) ordered.push_back(&r);
@@ -3380,6 +3386,9 @@ void apply_rules(const DecodeCtx& ctx, rtengine::procparams::ProcParams& p) {
     bool matched = false;
     for (const auto &r : _model_rules) {
         if (r.match(ctx)) {
+            // Never silently apply the default rule when a matching rule cannot
+            // run without InitialImage: it may select a different border/coarse.
+            if (metadataOnly && !r.metadataSafe) return false;
             r.apply(ctx, p);
             matched = true;
             break;
@@ -3390,6 +3399,7 @@ void apply_rules(const DecodeCtx& ctx, rtengine::procparams::ProcParams& p) {
     if (!matched) {
         apply_default_rule(ctx, p);
     }
+    return true;
 }
 
 // ======================= 初始化/解码/释放 =======================
@@ -3998,6 +4008,99 @@ int RAWENGINE_API rte_decode(const char* filename, const rte_decode_options* opt
     } catch (...) { return -2; }
 }
 
+// Shared by all session opens and the metadata-only source query. Keep legacy
+// return codes (including -2 for an unsupported scale) and ABI5 validation.
+static int rawengine_validate_source_options(const rte_decode_options* options)
+{
+    if (!options) return 0;
+    if (options->struct_size < static_cast<int>(sizeof(*options))) return -1;
+    if (options->scale != RTE_SCALE_FULL && options->scale != RTE_SCALE_4K
+        && options->scale != RTE_SCALE_3K && options->scale != RTE_SCALE_2K) return -2;
+    if (options->demosaic < RTE_DEMOSAIC_DEFAULT || options->demosaic > RTE_DEMOSAIC_NONE
+        || (options->force_raw != 0 && options->force_raw != 1)
+        || options->reserved[0] || options->reserved[1]) return -1;
+    const auto* lens = options->lens;
+    if (lens && (lens->struct_size < static_cast<int>(sizeof(*lens))
+                 || lens->mode < RTE_LENS_OFF || lens->mode > RTE_LENS_MANUAL
+                 || (lens->enable_distortion != 0 && lens->enable_distortion != 1)
+                 || (lens->enable_vignette != 0 && lens->enable_vignette != 1)
+                 || lens->distortion_amount < 0 || lens->distortion_amount > 200
+                 || lens->vignette_amount < 0 || lens->vignette_amount > 200)) return -1;
+    if (lens && lens->mode == RTE_LENS_MANUAL
+        && (!lens->camera_make || !*lens->camera_make
+            || !lens->camera_model || !*lens->camera_model
+            || !lens->lens_name || !*lens->lens_name)) return -1;
+    return 0;
+}
+
+extern "C" int RAWENGINE_API rte_raw_source_get_metadata(const char* filename,
+                                                          const rte_decode_options* options,
+                                                          rte_raw_source_metadata* out)
+{
+    if (!out) return -1;
+    const uint32_t size = out->struct_size;
+    if (size > sizeof(out->struct_size)) {
+        std::memset(reinterpret_cast<unsigned char*>(out) + sizeof(out->struct_size), 0,
+                    std::min<size_t>(size, sizeof(*out)) - sizeof(out->struct_size));
+    }
+    if (size < sizeof(*out) || !filename || !*filename) return -1;
+    try {
+        std::lock_guard<std::recursive_mutex> lock(rawengine_mutex());
+        const int validation = rawengine_validate_source_options(options);
+        if (validation) return validation;
+        if (!rtengine::settings) return -2;
+
+        const Glib::ustring inputFile(fname_to_utf8(filename));
+        rtengine::RawImage raw(inputFile);
+        if (raw.loadRaw(false, 0, true) || !raw.supportsMetadataGeometry()) return -2;
+        // Same FramesData metadata provider as ImageSource::getMetaData(), so
+        // rule identity does not diverge from decode's EXIF make/model spelling.
+        std::unique_ptr<rtengine::FramesMetaData> metadata(
+            rtengine::FramesMetaData::fromFile(inputFile));
+        if (!metadata || !metadata->hasExif()) return -2;
+        DecodeCtx ctx;
+        ctx.fname = metadata->getFileName();
+        ctx.isRaw = true; // source-session open always forces RAW identification
+        ctx.previewType = options ? static_cast<int>(options->scale) : RTE_SCALE_FULL;
+        ctx.extLower = getExtension(inputFile).lowercase();
+        ctx.make = metadata->getMake();
+        ctx.model = metadata->getModel();
+        std::replace(ctx.model.begin(), ctx.model.end(), '_', ' ');
+        ctx.externalDcp = &external_dcp_map();
+
+        ProcParams params;
+        if (!apply_rules(ctx, params, true)) return -2;
+        apply_lens_override(options ? options->lens : nullptr, params);
+        apply_demosaic_override(params, options ? options->demosaic : 0, inputFile.raw());
+        if (params.icm.workingProfile != "ProPhoto") return -2;
+
+        // Exactly stage_init's border/method/coarse selection. computeFullSize
+        // owns RAW rotation, Fuji/D1X layout and axis swap rules. Never substitute
+        // EXIF crop/output dimensions, and never apply resize/finish geometry.
+        int border = 0;
+        if (raw.getSensorType() == rtengine::ST_BAYER) {
+            border = params.raw.bayersensor.border;
+            if (params.raw.bayersensor.method == RAWParams::BayerSensor::getMethodString(
+                    RAWParams::BayerSensor::Method::PIXELSHIFT)) {
+                border = std::max(border, 2);
+            }
+        } else if (raw.getSensorType() == rtengine::ST_FUJI_XTRANS) {
+            border = params.raw.xtranssensor.border;
+        }
+        if (border < 0) return -2;
+        int width = 0, height = 0;
+        rtengine::RawImageSource::computeFullSize(&raw, rtengine::getCoarseBitMask(params.coarse),
+                                                width, height, border);
+        if (width <= 0 || height <= 0) return -2;
+        rte_raw_source_metadata result{};
+        result.struct_size = size;
+        result.native_width = width;
+        result.native_height = height;
+        *out = result; // only publish after all fallible operations succeeded
+        return 0;
+    } catch (...) { return -2; }
+}
+
 // Shared validation/open path; source mode requires RAW loading and its own factory.
 static int rawengine_session_open(const char* filename,
                                   const rte_decode_options* options,
@@ -4008,25 +4111,8 @@ static int rawengine_session_open(const char* filename,
     if (!filename || !*filename) return -1;
     try {
         std::lock_guard<std::recursive_mutex> lock(rawengine_mutex());
-        if (options) {
-            if (options->struct_size < static_cast<int>(sizeof(*options))) return -1;
-            if (options->scale != RTE_SCALE_FULL && options->scale != RTE_SCALE_4K
-                && options->scale != RTE_SCALE_3K && options->scale != RTE_SCALE_2K) return -2;
-            if (options->demosaic < RTE_DEMOSAIC_DEFAULT || options->demosaic > RTE_DEMOSAIC_NONE
-                || (options->force_raw != 0 && options->force_raw != 1)
-                || options->reserved[0] || options->reserved[1]) return -1;
-            const auto* lens = options->lens;
-            if (lens && (lens->struct_size < static_cast<int>(sizeof(*lens))
-                         || lens->mode < RTE_LENS_OFF || lens->mode > RTE_LENS_MANUAL
-                         || (lens->enable_distortion != 0 && lens->enable_distortion != 1)
-                         || (lens->enable_vignette != 0 && lens->enable_vignette != 1)
-                         || lens->distortion_amount < 0 || lens->distortion_amount > 200
-                         || lens->vignette_amount < 0 || lens->vignette_amount > 200)) return -1;
-            if (lens && lens->mode == RTE_LENS_MANUAL
-                && (!lens->camera_make || !*lens->camera_make
-                    || !lens->camera_model || !*lens->camera_model
-                    || !lens->lens_name || !*lens->lens_name)) return -1;
-        }
+        const int validation = rawengine_validate_source_options(options);
+        if (validation) return validation;
         if (!rtengine::settings) return -2; // init must precede open
         std::unique_ptr<rte_raw_session> session(new rte_raw_session);
         session->stage = stage;

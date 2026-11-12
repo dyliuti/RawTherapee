@@ -16,7 +16,7 @@
 namespace {
 using Clock = std::chrono::steady_clock;
 static_assert(RTE_API_VERSION == 2, "legacy API version must not change for Session V3");
-static_assert(RTE_RAW_SESSION_API_VERSION == 5, "reference map requires Session V5");
+static_assert(RTE_RAW_SESSION_API_VERSION >= 5, "reference map requires Session V5");
 static_assert(offsetof(rte_raw_noise_info, struct_size) == 0
               && offsetof(rte_raw_noise_info, iso) == 32,
               "noise info ABI prefix changed");

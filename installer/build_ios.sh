@@ -122,12 +122,19 @@ build_slice() {
 
     local engine_archive="$build_dir/rtengine/librtengine.a"
     local libraw_archive="$build_dir/rtengine/libraw/lib/.libs/libraw_r.a"
+    # FetchContent builds fmt inside the CMake tree, not deps_prefix/lib.
+    # rtengine's PUBLIC link dependency is not absorbed into a static archive.
+    local fmt_archive="$build_dir/_deps/fmt-build/libfmt.a"
     if [[ ! -f "$built_archive" || ! -f "$engine_archive" ]]; then
         echo "[ERROR] Static library not found: $built_archive"
         exit 1
     fi
     if [[ ! -f "$libraw_archive" ]]; then
         echo "[ERROR] RawTherapee LibRaw archive not found: $libraw_archive"
+        exit 1
+    fi
+    if [[ ! -f "$fmt_archive" ]]; then
+        echo "[ERROR] Required iOS fmt archive not found: $fmt_archive"
         exit 1
     fi
 
@@ -143,10 +150,25 @@ build_slice() {
         # copy of the same jpeg_* core objects; ImgDecodeThirdParty owns the
         # TurboJPEG API separately, so do not duplicate that core here.
         [[ "$(basename "$dependency_lib")" == "libturbojpeg.a" ]] && continue
+        # Use the fmt built for this slice, never a second prefix copy.
+        [[ "$(basename "$dependency_lib")" == "libfmt.a" ]] && continue
         dependency_libs+=("$dependency_lib")
     done
     libtool -static -o "$archive" \
-        "$built_archive" "$engine_archive" "$libraw_archive" "${dependency_libs[@]}"
+        "$built_archive" "$engine_archive" "$libraw_archive" "$fmt_archive" "${dependency_libs[@]}"
+
+    # Archive creation alone does not detect missing transitive symbols. Link
+    # (but do not run) a consumer before packaging/installing the XCFramework.
+    local linkcheck_source="$build_dir/rawengine_linkcheck.cpp"
+    local linkcheck_binary="$build_dir/rawengine_linkcheck"
+    printf '%s\n' '#include "raw_engine.h"' \
+        'int main() { return rte_api_version() > 0 ? 0 : 1; }' > "$linkcheck_source"
+    xcrun --sdk "$sdk" clang++ -arch "$arch" -isysroot "$sdk_path" \
+        "-miphoneos-version-min=$IOS_DEPLOYMENT_TARGET" \
+        -I"$OUTPUT_DIR/include" "$linkcheck_source" "$archive" \
+        -framework Foundation -framework CoreFoundation -liconv -lz -lresolv \
+        -o "$linkcheck_binary"
+    echo "[verify] $slice consumer link passed"
     printf '%s\n' "$archive"
 }
 

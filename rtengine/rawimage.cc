@@ -1279,6 +1279,22 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
     return 0;
 }
 
+bool RawImage::supportsMetadataGeometry() const
+{
+    // loadRaw(true) applies camconst raw_crop only AFTER unpack. Do not claim
+    // that identify-time dimensions already include it. dcraw load_raw routines
+    // and special sensors can also change geometry while loading pixels.
+    if (decoder != Decoder::LIBRAW || getFrameCount() != 1
+        || (getSensorType() != ST_BAYER && getSensorType() != ST_FUJI_XTRANS)
+        || get_FujiWidth() || is_foveon || merged_pixelshift.is_merged_pixelshift
+        || width <= 0 || height <= 0) {
+        return false;
+    }
+    const CameraConst* cc = CameraConstantsStore::getInstance()->get(make, model);
+    return !cc || (!cc->has_rawCrop(raw_width, raw_height)
+                   && !cc->has_rawCrop(width, height));
+}
+
 DCraw::dcrawImage_t RawImage::get_image()
 {
     return image ? image : image_from_float.get();

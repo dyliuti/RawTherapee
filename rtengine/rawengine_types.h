@@ -26,7 +26,8 @@
 // V4 adds preview sessions and an independent spatial geometry snapshot.
 // V3 adds immutable noise evidence snapshots; existing layouts are unchanged.
 // V5 adds an independent reference approximation; all previous layouts unchanged.
-#define RTE_RAW_SESSION_API_VERSION 5
+// V6 adds metadata-only native source geometry; V1..V5 layouts are unchanged.
+#define RTE_RAW_SESSION_API_VERSION 6
 #define RTE_REFERENCE_NOISE_MODEL_VERSION 1
 
 // ===== 解码输出尺寸档位 =====
@@ -254,6 +255,15 @@ typedef struct rte_raw_session_dimensions {
     uint32_t reserved;
     double resolution_scale;
 } rte_raw_session_dimensions;
+
+// V6: stage_init canvas, after RAW orientation/coarse and rule-selected border,
+// before resize, crop, lens/geometry and EXIF output fallback crop.
+// This is neither the masked sensor size nor the finished output size.
+typedef struct rte_raw_source_metadata {
+    uint32_t struct_size; // caller sets sizeof; larger tails remain untouched
+    uint32_t native_width;
+    uint32_t native_height;
+} rte_raw_source_metadata;
 
 // V1/V2 share this exact view layout. Channel encoding is linear ProPhoto in
 // native RT units (nominal white 65535); values are not normalized or clipped.
