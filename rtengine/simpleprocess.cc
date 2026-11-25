@@ -217,6 +217,169 @@ public:
         return {nativeWidth, nativeHeight, fw, fh, sessionResolutionScale};
     }
 
+    // Camera as-shot white (CIE 1931 xy) and the target->as-shot transform in
+    // linear working space (identity when target is null/equal to as-shot).
+    // False when the source is not a RAW with a usable DCP profile.
+    bool session_white_balance(const double* target_xy, double* as_shot_xy,
+                               double* transform) const
+    {
+        if (!as_shot_xy || !transform) {
+            return false;
+        }
+        RawImageSource* raw = dynamic_cast<RawImageSource*>(imgsrc);
+        if (!raw) {
+            return false;
+        }
+        return raw->getRawWhiteBalance(job->pparams.icm, target_xy, as_shot_xy, transform);
+    }
+
+    // CIE 1931 xy of the white that renders a linear-working-RGB patch neutral.
+    bool session_neutral_white(const double* prophoto_rgb, double* white_xy) const
+    {
+        if (!prophoto_rgb || !white_xy) {
+            return false;
+        }
+        RawImageSource* raw = dynamic_cast<RawImageSource*>(imgsrc);
+        if (!raw) {
+            return false;
+        }
+        return raw->rawNeutralWhite(job->pparams.icm, prophoto_rgb, white_xy);
+    }
+
+    // Re-render the retained source at target_xy (WB as camera gains before the
+    // color matrix) WITHOUT re-decoding/re-demosaicing, producing a fresh linear
+    // ProPhoto plane (same layout/units as session_image). Requires the session
+    // to have kept its demosaiced data (flush=false) and a RAW source with a
+    // usable DCP. Returns false otherwise.
+    bool session_render_at_white(const double* target_xy, std::vector<float>& out,
+                                 int& outWidth, int& outHeight) const
+    {
+        if (!target_xy || sessionMode != SessionMode::ProPhotoSource) {
+            return false;
+        }
+        RawImageSource* raw = dynamic_cast<RawImageSource*>(imgsrc);
+        if (!raw) {
+            return false;
+        }
+        const ColorTemp targetWB =
+            raw->colorTempForWhiteXy(job->pparams.icm, target_xy, currWB.getObserver());
+        if (targetWB.getTemp() < 0) {
+            return false;
+        }
+        ImProcFunctions& ipf = *ipf_p;
+        const Glib::ustring& wp = job->pparams.icm.workingProfile;
+        // getImage renders the full pp region; for a preview session that region
+        // is the pre-resize working canvas, larger than the retained (scaled)
+        // plane. Render full here, then reproduce the exact crop+Lanczos the open
+        // path used, so the result matches session_image() geometry (otherwise
+        // only the top-left part of the scaled buffer would fill).
+        const int fullW = reWhiteResize.active ? reWhiteResize.fullW : fw;
+        const int fullH = reWhiteResize.active ? reWhiteResize.fullH : fh;
+        std::unique_ptr<Imagefloat> full(new Imagefloat(fullW, fullH));
+        // B: 仅当 target 的 WB 乘数退化(某通道被 floor 到近 0,极端 off-locus 如 2000K+大 tint)时，
+        // 才把 getImage 的 WB 基从 target 换成 as-shot(良态)避免塌蓝；常规组合保持 target 基，亮度与
+        // 已验证结果一致。两者最终都校正到 DCP 目标中性点。PMG_RAW_WB_ASSHOT_BASE=0 可关此条件切换。
+        bool targetDegenerate = false;
+        {
+            double mr = 0, mg = 0, mb = 0;
+            targetWB.getMultipliers(mr, mg, mb);
+            const double mx = std::max(mr, std::max(mg, mb));
+            const double mn = std::min(mr, std::min(mg, mb));
+            targetDegenerate = (mx > 0.0) && std::isfinite(mx) && (mn / mx < 0.01);
+        }
+        const char* asBaseOff = std::getenv("PMG_RAW_WB_ASSHOT_BASE");
+        const bool useAsShotBase = (!asBaseOff || std::atoi(asBaseOff) != 0) && targetDegenerate;
+        double as_shot_xy[2];
+        ColorTemp baseWB = targetWB;
+        const double* baseXy = target_xy;
+        if (useAsShotBase && raw->getAsShotWhiteXy(job->pparams.icm, as_shot_xy)) {
+            const ColorTemp asWB = raw->colorTempForWhiteXy(job->pparams.icm, as_shot_xy, currWB.getObserver());
+            if (asWB.getTemp() >= 0) {
+                baseWB = asWB;
+                baseXy = as_shot_xy;
+            }
+        }
+        raw->getImage(baseWB, tr, full.get(), pp, job->pparams.toneCurve, job->pparams.raw);
+        // WB 中性点对齐 ppp(DCP)：render-at-white 的相机增益来自 imatrices 中性点，低色温处绿偏。
+        // 在矩阵前(相机空间)乘逐通道校正 diag(n_imat(base)/n_dcp(target))，把等效增益改到 DCP 目标基
+        // (与 ppp 同基)，保持正缩放、不出色域(不裁蓝)。PMG_RAW_WB_DCPNEUTRAL=0 可关做 A/B。
+        {
+            const char* off = std::getenv("PMG_RAW_WB_DCPNEUTRAL");
+            double wbCorr[3];
+            if ((!off || std::atoi(off) != 0) &&
+                raw->rawWbDcpNeutralCorrection(job->pparams.icm, baseXy, target_xy, wbCorr)) {
+                const int W = full->getWidth(), H = full->getHeight();
+                const float cr = float(wbCorr[0]), cg = float(wbCorr[1]), cb = float(wbCorr[2]);
+                for (int y = 0; y < H; ++y) {
+                    for (int x = 0; x < W; ++x) {
+                        full->r(y, x) *= cr;
+                        full->g(y, x) *= cg;
+                        full->b(y, x) *= cb;
+                    }
+                }
+            }
+        }
+        raw->convertColorSpace(full.get(), job->pparams.icm, targetWB);
+        // DCP LookTable(Adobe Standard 外观)：实测 RT 的 step2ApplyTile 复现不出 ppp 那层外观、
+        // 反而把中段蓝推离 ppp,故默认关；仅 PMG_RAW_DCP_LOOKTABLE=1 时作实验施加。ppp 的暖度差来自
+        // DCP 矩阵数学(ForwardMatrix/CameraCalibration/白适应)的实现差异,属可接受的转码差异。
+        {
+            const char* on = std::getenv("PMG_RAW_DCP_LOOKTABLE");
+            if (on && std::atoi(on) != 0) {
+                raw->applyDcpLookTable(job->pparams.icm, full.get(), fullW, fullH);
+            }
+        }
+        Imagefloat* result = full.get();
+        std::unique_ptr<Imagefloat> scaledOwner;
+        const bool needResize = reWhiteResize.active &&
+            (reWhiteResize.cropEnabled || reWhiteResize.doResize || fullW != fw || fullH != fh);
+        if (needResize) {
+            std::unique_ptr<LabImage> lab(new LabImage(fullW, fullH));
+            ipf.rgb2lab(*full, *lab, wp);
+            if (reWhiteResize.cropEnabled) {
+                const int cw = reWhiteResize.cropW, ch = reWhiteResize.cropH;
+                const int cx = reWhiteResize.cropX, cy = reWhiteResize.cropY;
+                if (cw <= 0 || ch <= 0 || cx < 0 || cy < 0 || cx + cw > fullW || cy + ch > fullH) {
+                    return false;
+                }
+                std::unique_ptr<LabImage> cropped(new LabImage(cw, ch));
+                for (int row = 0; row < ch; ++row) {
+                    for (int col = 0; col < cw; ++col) {
+                        cropped->L[row][col] = lab->L[row + cy][col + cx];
+                        cropped->a[row][col] = lab->a[row + cy][col + cx];
+                        cropped->b[row][col] = lab->b[row + cy][col + cx];
+                    }
+                }
+                lab = std::move(cropped);
+            }
+            if (reWhiteResize.doResize) {
+                std::unique_ptr<LabImage> resized(new LabImage(fw, fh));
+                ipf.Lanczos(lab.get(), resized.get(), reWhiteResize.scaleFactor);
+                lab = std::move(resized);
+            }
+            scaledOwner.reset(new Imagefloat(fw, fh));
+            ipf.lab2rgb(*lab, *scaledOwner, wp);
+            result = scaledOwner.get();
+        }
+        const int w = result->getWidth();
+        const int h = result->getHeight();
+        if (w <= 0 || h <= 0) {
+            return false;
+        }
+        out.resize(std::size_t(w) * std::size_t(h) * 3);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const std::size_t i = (std::size_t(y) * w + x) * 3;
+                out[i] = result->r(y, x);
+                out[i + 1] = result->g(y, x);
+                out[i + 2] = result->b(y, x);
+            }
+        }
+        outWidth = w;
+        outHeight = h;
+        return true;
+    }
+
     Imagefloat* finish_session(const float* edited, int& resultError,
                                ProgressListener* listener) const
     {
@@ -2526,6 +2689,19 @@ private:
         double scale_factor = ipf.resizeScale(&params, fw, fh, imw, imh);
         sessionResolutionScale = scale_factor;
 
+        // Capture geometry for render-at-white BEFORE crop/resize mutate state and
+        // before adjust_procparams disables crop/resize.
+        reWhiteResize.active = true;
+        reWhiteResize.fullW = fw;
+        reWhiteResize.fullH = fh;
+        reWhiteResize.scaleFactor = scale_factor;
+        reWhiteResize.cropEnabled = params.crop.enabled;
+        reWhiteResize.cropX = params.crop.x;
+        reWhiteResize.cropY = params.crop.y;
+        reWhiteResize.cropW = params.crop.w;
+        reWhiteResize.cropH = params.crop.h;
+        reWhiteResize.doResize = (params.resize.allowUpscaling || (imw <= fw && imh <= fh));
+
         std::unique_ptr<LabImage> tmplab(new LabImage(fw, fh));
         ipf.rgb2lab(*baseImg, *tmplab, params.icm.workingProfile);
 
@@ -2661,6 +2837,17 @@ private:
     int nativeWidth = 0;
     int nativeHeight = 0;
     double sessionResolutionScale = 1.0;
+    // Captured at open (preview early-resize) so render-at-white can reproduce the
+    // exact crop+Lanczos geometry that produced the retained scaled plane; without
+    // it a full-sensor getImage would fill only part of the scaled buffer.
+    struct ReWhiteResize {
+        bool active = false;      // preview early-resize ran (scaled plane)
+        int fullW = 0, fullH = 0; // working dims BEFORE crop/resize (== pp region)
+        bool cropEnabled = false;
+        int cropX = 0, cropY = 0, cropW = 0, cropH = 0;
+        bool doResize = false;    // whether Lanczos actually ran
+        double scaleFactor = 1.0;
+    } reWhiteResize;
 
     // internal state
     std::unique_ptr<ImProcFunctions> ipf_p;
@@ -2742,6 +2929,11 @@ public:
     std::vector<float> linearRGB;
     int width = 0;
     int height = 0;
+    // Scratch for render-at-white output; borrowed pointer stable until the next
+    // render-at-white call or destroy.
+    std::vector<float> reWhiteRGB;
+    int reWhiteWidth = 0;
+    int reWhiteHeight = 0;
 };
 
 static WorkingImageSession* createSession(
@@ -2821,6 +3013,42 @@ raw_noise::Model getWorkingImageSessionNoiseModel(const WorkingImageSession* ses
 WorkingImageSessionGeometry getWorkingImageSessionGeometry(const WorkingImageSession* session)
 {
     return session ? session->processor->session_geometry() : WorkingImageSessionGeometry{};
+}
+
+bool getWorkingImageSessionWhiteBalance(
+    const WorkingImageSession* session, const double* target_xy,
+    double* as_shot_xy, double* transform)
+{
+    return session && session->processor
+        ? session->processor->session_white_balance(target_xy, as_shot_xy, transform)
+        : false;
+}
+
+bool getWorkingImageSessionNeutralWhite(
+    const WorkingImageSession* session, const double* prophoto_rgb, double* white_xy)
+{
+    return session && session->processor
+        ? session->processor->session_neutral_white(prophoto_rgb, white_xy)
+        : false;
+}
+
+const float* getWorkingImageSessionReWhite(
+    WorkingImageSession* session, const double* target_xy,
+    int& width, int& height, std::size_t& floatCount)
+{
+    width = height = 0;
+    floatCount = 0;
+    if (!session || !session->processor || !target_xy) {
+        return nullptr;
+    }
+    if (!session->processor->session_render_at_white(
+            target_xy, session->reWhiteRGB, session->reWhiteWidth, session->reWhiteHeight)) {
+        return nullptr;
+    }
+    width = session->reWhiteWidth;
+    height = session->reWhiteHeight;
+    floatCount = session->reWhiteRGB.size();
+    return session->reWhiteRGB.data();
 }
 
 IImagefloat* finishWorkingImageSession(

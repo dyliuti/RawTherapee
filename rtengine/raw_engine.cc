@@ -3873,8 +3873,11 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
 
     if (session) {
         // create consumes the job on ALL paths, including exceptions/failure.
+        // Source sessions keep their demosaiced data (flush=false) so absolute
+        // white balance can re-render at a target white via
+        // rte_raw_session_render_at_white without re-decoding.
         session->working.reset(session->stage == RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE
-            ? rtengine::createProPhotoSourceSession(job, errorCode, nullptr, true)
+            ? rtengine::createProPhotoSourceSession(job, errorCode, nullptr, false)
             : rtengine::createWorkingImageSession(job, errorCode, nullptr, true));
         if (!session->working || errorCode) return -2;
         session->initial = std::move(initialOwner);
@@ -4179,6 +4182,92 @@ extern "C" int RAWENGINE_API rte_raw_session_get_stage(const rte_raw_session* se
     } catch (...) { return -2; }
 }
 
+extern "C" int RAWENGINE_API rte_raw_session_get_white_balance(
+    const rte_raw_session* session, const double* target_xy,
+    double* as_shot_xy, double* transform)
+{
+    if (!session || !as_shot_xy || !transform) return -1;
+    if (target_xy && (!std::isfinite(target_xy[0]) || !std::isfinite(target_xy[1]))) {
+        return -1;
+    }
+    try {
+        std::lock_guard<std::recursive_mutex> lock(rawengine_mutex());
+        if (!rawengine_sessions().count(session)) return -1;
+        return rtengine::getWorkingImageSessionWhiteBalance(
+                   session->working.get(), target_xy, as_shot_xy, transform)
+                   ? 0 : -2;
+    } catch (...) { return -2; }
+}
+
+extern "C" int RAWENGINE_API rte_raw_session_neutral_white(
+    const rte_raw_session* session, const double* prophoto_rgb, double* white_xy)
+{
+    if (!session || !prophoto_rgb || !white_xy) return -1;
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(prophoto_rgb[i])) return -1;
+    }
+    try {
+        std::lock_guard<std::recursive_mutex> lock(rawengine_mutex());
+        if (!rawengine_sessions().count(session)) return -1;
+        return rtengine::getWorkingImageSessionNeutralWhite(
+                   session->working.get(), prophoto_rgb, white_xy)
+                   ? 0 : -2;
+    } catch (...) { return -2; }
+}
+
+extern "C" int RAWENGINE_API rte_raw_get_as_shot_white(const char* filename,
+                                                       const rte_decode_options* options,
+                                                       double* as_shot_xy)
+{
+    if (!filename || !*filename || !as_shot_xy) return -1;
+    try {
+        std::lock_guard<std::recursive_mutex> lock(rawengine_mutex());
+        const int validation = rawengine_validate_source_options(options);
+        if (validation) return validation;
+        if (!rtengine::settings) return -2; // init must precede the call
+
+        // Load RAW metadata/cam_mul only: InitialImage::load unpacks and fills
+        // imatrices/cam_mul/DCP inputs WITHOUT demosaic (that is processImage).
+        // Force RAW identification to mirror source-session open.
+        const Glib::ustring inputFile(fname_to_utf8(filename));
+        int errorCode = 0;
+        InitialImageOwner initialOwner;
+        rtengine::InitialImage* ii =
+            rtengine::InitialImage::load(inputFile, true, &errorCode, nullptr);
+        initialOwner.reset(ii);
+        if (errorCode || !ii) return -2;
+
+        auto* raw = dynamic_cast<rtengine::RawImageSource*>(ii->getImageSource());
+        if (!raw) return -2; // not an actual RAW decoder
+
+        // Resolve the SAME DCP/icm the session path uses, so the as-shot white
+        // matches rte_raw_session_get_white_balance for the same file/options.
+        DecodeCtx ctx;
+        ctx.ii = ii;
+        ctx.fname = ii->getMetaData()->getFileName();
+        ctx.isRaw = true;
+        ctx.previewType = options ? static_cast<int>(options->scale) : RTE_SCALE_FULL;
+        ctx.extLower = getExtension(inputFile).lowercase();
+        ctx.make = ii->getMetaData()->getMake();
+        ctx.model = ii->getMetaData()->getModel();
+        std::replace(ctx.model.begin(), ctx.model.end(), '_', ' ');
+        ctx.externalDcp = &external_dcp_map();
+
+        rtengine::procparams::ProcParams params;
+        apply_rules(ctx, params);
+        apply_lens_override(options ? options->lens : nullptr, params);
+        // Mirror the session contract: only the ProPhoto working pipeline is
+        // supported, so the resolved DCP matches what the render would use.
+        if (params.icm.workingProfile != "ProPhoto") return -2;
+
+        double xy[2] = {0, 0};
+        if (!raw->getAsShotWhiteXy(params.icm, xy)) return -2;
+        as_shot_xy[0] = xy[0];
+        as_shot_xy[1] = xy[1];
+        return 0;
+    } catch (...) { return -2; }
+}
+
 template<size_t N>
 static void rawengine_noise_text(char (&out)[N], const std::string& text)
 {
@@ -4338,6 +4427,43 @@ extern "C" int RAWENGINE_API rte_raw_session_get_linear(const rte_raw_session* s
         int width = 0, height = 0;
         size_t count = 0;
         if (!rawengine_linear(session, data, width, height, count)) return -2;
+        view->width = static_cast<uint32_t>(width);
+        view->height = static_cast<uint32_t>(height);
+        view->channels = 3;
+        view->data = data;
+        view->count = static_cast<uint64_t>(count);
+        view->row_stride_bytes = uint64_t(width) * 3 * sizeof(float);
+        return 0;
+    } catch (...) { return -2; }
+}
+
+extern "C" int RAWENGINE_API rte_raw_session_render_at_white(rte_raw_session* session,
+                                                             const double* target_xy,
+                                                             rte_linear_rgb_view* view)
+{
+    if (!view) return -1;
+    const uint32_t size = view->struct_size;
+    if (size < sizeof(*view)) {
+        if (size >= sizeof(view->struct_size)) {
+            std::memset(view, 0, size);
+            view->struct_size = size;
+        }
+        return -1;
+    }
+    std::memset(view, 0, sizeof(*view));
+    view->struct_size = size;
+    if (!target_xy) return -1;
+    try {
+        std::lock_guard<std::recursive_mutex> lock(rawengine_mutex());
+        if (!session || !rawengine_sessions().count(session)) return -1;
+        int width = 0, height = 0;
+        size_t count = 0;
+        const float* data = rtengine::getWorkingImageSessionReWhite(
+            session->working.get(), target_xy, width, height, count);
+        if (!data || width <= 0 || height <= 0) return -2;
+        const size_t maxv = std::numeric_limits<size_t>::max();
+        if (size_t(width) > maxv / 3 / sizeof(float) / size_t(height)) return -2;
+        if (count != size_t(width) * size_t(height) * 3) return -2;
         view->width = static_cast<uint32_t>(width);
         view->height = static_cast<uint32_t>(height);
         view->channels = 3;

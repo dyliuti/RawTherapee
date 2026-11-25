@@ -1135,6 +1135,443 @@ DCPProfile *RawImageSource::getDCP(const ColorManagementParams &cmp, DCPProfileA
     return dcpProf;
 }
 
+bool RawImageSource::getAsShotWhiteXy(const ColorManagementParams &cmp, double out_xy[2])
+{
+    if (!out_xy || !ri) {
+        return false;
+    }
+    DCPProfileApplyState as;
+    DCPProfile *dcpProf = getDCP(cmp, as);
+    // DNG AsShotNeutral: reciprocal of the as-shot camera multipliers,
+    // max-normalized to the camera-space neutral the matrices expect.
+    DCPProfile::Triple neutral;
+    for (int c = 0; c < 3; ++c) {
+        const double mul = ri->get_cam_mul(c);
+        if (!(mul > 0.0) || !std::isfinite(mul)) {
+            return false;
+        }
+        neutral[c] = 1.0 / mul;
+    }
+    double maxentry = neutral[0];
+    for (int c = 1; c < 3; ++c) {
+        if (neutral[c] > maxentry) {
+            maxentry = neutral[c];
+        }
+    }
+    if (!(maxentry > 0.0)) {
+        return false;
+    }
+    for (int c = 0; c < 3; ++c) {
+        neutral[c] /= maxentry;
+    }
+    double x = 0.0, y = 0.0;
+    if (dcpProf) {
+        const std::array<double, 2> xy = dcpProf->neutralToWhiteXy(neutral, 0);
+        x = xy[0];
+        y = xy[1];
+    } else {
+        // Long-tail fallback: no DCP -> use the camera's built-in matrix.
+        // XYZ(white) = (camera->XYZ) * neutral; this is RawTherapee's "(camera)"
+        // color, not DCP/PRO-matched, but a graceful degrade instead of failure.
+        ImageMatrices *im = getImageMatrices();
+        if (!im) {
+            return false;
+        }
+        double XYZ[3] = {0, 0, 0};
+        for (int i = 0; i < 3; ++i) {
+            XYZ[i] = im->xyz_cam[i][0] * neutral[0] + im->xyz_cam[i][1] * neutral[1] +
+                     im->xyz_cam[i][2] * neutral[2];
+        }
+        const double s = XYZ[0] + XYZ[1] + XYZ[2];
+        if (!(s > 0.0)) {
+            return false;
+        }
+        x = XYZ[0] / s;
+        y = XYZ[1] / s;
+    }
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    out_xy[0] = x;
+    out_xy[1] = y;
+    return true;
+}
+
+bool RawImageSource::fallbackCamToWorking(const Glib::ustring &working_space, double out9[9])
+{
+    ImageMatrices *im = getImageMatrices();
+    if (!im) {
+        return false;
+    }
+    const TMatrix wi = ICCStore::getInstance()->workingSpaceInverseMatrix(working_space);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double v = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                v += wi[i][k] * im->xyz_cam[k][j];  // XYZ->working * camera->XYZ
+            }
+            if (!std::isfinite(v)) {
+                return false;
+            }
+            out9[i * 3 + j] = v;
+        }
+    }
+    return true;
+}
+
+bool RawImageSource::fallbackCamNeutral(const double white_xy[2], double out3[3])
+{
+    ImageMatrices *im = getImageMatrices();
+    if (!im || !(white_xy[1] > 0.0)) {
+        return false;
+    }
+    const double XYZ[3] = {white_xy[0] / white_xy[1], 1.0,
+                           (1.0 - white_xy[0] - white_xy[1]) / white_xy[1]};
+    for (int i = 0; i < 3; ++i) {
+        out3[i] = im->cam_xyz[i][0] * XYZ[0] + im->cam_xyz[i][1] * XYZ[1] + im->cam_xyz[i][2] * XYZ[2];
+    }
+    double mx = out3[0];
+    for (int i = 1; i < 3; ++i) {
+        if (out3[i] > mx) mx = out3[i];
+    }
+    if (!(mx > 0.0)) {
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        out3[i] /= mx;
+        if (!std::isfinite(out3[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool RawImageSource::getRawWhiteBalance(const ColorManagementParams &cmp, const double *target_xy,
+                                        double out_as_shot[2], double out_transform[9])
+{
+    if (!out_as_shot || !out_transform) {
+        return false;
+    }
+    double as_shot[2];
+    if (!getAsShotWhiteXy(cmp, as_shot)) {
+        return false;
+    }
+    out_as_shot[0] = as_shot[0];
+    out_as_shot[1] = as_shot[1];
+    // Identity baseline: no target, or target == as-shot.
+    for (int i = 0; i < 9; ++i) {
+        out_transform[i] = (i % 4 == 0) ? 1.0 : 0.0;
+    }
+    if (!target_xy) {
+        return true;
+    }
+    if (std::abs(target_xy[0] - as_shot[0]) < 1e-9 && std::abs(target_xy[1] - as_shot[1]) < 1e-9) {
+        return true;
+    }
+    const Glib::ustring ws = cmp.workingProfile.empty() ? Glib::ustring("ProPhoto") : cmp.workingProfile;
+    double C_as[3][3], C_tg[3][3], inv_as[3][3];
+    double n_as[3], n_tg[3];
+    DCPProfileApplyState st;
+    DCPProfile *dcp = getDCP(cmp, st);
+    if (dcp) {
+        if (!dcp->cameraToWorkingMatrix({as_shot[0], as_shot[1]}, ws, 0, &C_as[0][0]) ||
+            !dcp->cameraToWorkingMatrix({target_xy[0], target_xy[1]}, ws, 0, &C_tg[0][0])) {
+            return false;
+        }
+        const std::array<double, 3> a = dcp->cameraNeutralForWhite({as_shot[0], as_shot[1]}, 0);
+        const std::array<double, 3> t = dcp->cameraNeutralForWhite({target_xy[0], target_xy[1]}, 0);
+        for (int i = 0; i < 3; ++i) { n_as[i] = a[i]; n_tg[i] = t[i]; }
+    } else {
+        // Fallback: the camera matrix is white-independent, so C is shared; only
+        // the per-white WB-gain diagonal differs between as-shot and target.
+        double C[9];
+        if (!fallbackCamToWorking(ws, C)) {
+            return false;
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                C_as[i][j] = C_tg[i][j] = C[i * 3 + j];
+            }
+        }
+        if (!fallbackCamNeutral(as_shot, n_as) || !fallbackCamNeutral(target_xy, n_tg)) {
+            return false;
+        }
+    }
+    inverse33(C_as, inv_as);  // working -> camera at as-shot
+    // Per-white WB gains balance each white: the camera-space step from as-shot
+    // to target is diag(gain(target)/gain(as-shot)) = diag(neutral(as)/neutral(tg)).
+    double d[3];
+    for (int i = 0; i < 3; ++i) {
+        if (!(n_tg[i] > 0.0) || !(n_as[i] > 0.0)) {
+            return false;
+        }
+        d[i] = n_as[i] / n_tg[i];
+    }
+    double Cd[3][3];
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            Cd[r][c] = C_tg[r][c] * d[c];
+        }
+    }
+    // pomraw's plane headroom scalar 2^(headroom(as-shot) - headroom(target)):
+    // headroom(w) = log2(max_channel of the 4096-quantized 1/cameraWhite gain)
+    // (camera_white_headroom_ev). The as-shot plane carries headroom(as-shot);
+    // a render at target would carry headroom(target), so the transform scales
+    // by the ratio.
+    auto headroom_ev = [](const double n[3]) {
+        double m = 1.0;
+        for (int c = 0; c < 3; ++c) {
+            const double w = std::max(n[c], 0.001);
+            const double q = std::min(std::max(std::floor(4096.0 / w + 0.5), 0.0), 65535.0) / 4096.0;
+            m = std::max(m, q);
+        }
+        return std::log2(m);
+    };
+    const double plane_scale = std::exp2(headroom_ev(n_as) - headroom_ev(n_tg));
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            double v = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                v += Cd[r][k] * inv_as[k][c];
+            }
+            v *= plane_scale;
+            if (!std::isfinite(v)) {
+                return false;
+            }
+            out_transform[r * 3 + c] = v;
+        }
+    }
+    return true;
+}
+
+ColorTemp RawImageSource::colorTempForWhiteXy(const ColorManagementParams &cmp,
+                                              const double target_xy[2], StandardObserver observer)
+{
+    // Build WB multipliers so getImage balances the render at target_xy with WB
+    // applied as positive camera gains BEFORE the color matrix (never the
+    // post-render 3x3 that clamps blue to zero for warm content).
+    // getImage's wbMul2Camera yields cameraGain = pre_mul / (cam_rgb * mul).
+    // To get cameraGain proportional to 1/n(target):  mul = rgb_cam * (pre_mul*n).
+    // n(target) is the camera neutral from RT's OWN camera matrix (imatrices,
+    // via fallbackCamNeutral), the SAME basis as pre_mul/cam_rgb/rgb_cam. The DCP
+    // belongs in convertColorSpace, not in the WB gain; mixing the DCP camera
+    // neutral with imatrices pushed `mul` out of range for off-locus (e.g. +tint)
+    // whites and forced a fallback to the inverted 3x3.
+    (void)cmp;
+    if (!target_xy || !std::isfinite(target_xy[0]) || !std::isfinite(target_xy[1])) {
+        return ColorTemp();
+    }
+    double n_tg[3];
+    if (!fallbackCamNeutral(target_xy, n_tg)) {
+        return ColorTemp();
+    }
+    const double v[3] = {
+        ri->get_pre_mul(0) * n_tg[0], ri->get_pre_mul(1) * n_tg[1], ri->get_pre_mul(2) * n_tg[2]
+    };
+    double mul[3];
+    for (int c = 0; c < 3; ++c) {
+        mul[c] = imatrices.rgb_cam[c][0] * v[0] + imatrices.rgb_cam[c][1] * v[1] + imatrices.rgb_cam[c][2] * v[2];
+    }
+    // Off-gamut whites can still give a non-positive sRGB-space multiplier; clamp
+    // to a small positive so ColorTemp stays valid (mul2temp projects it to the
+    // nearest representable temp+green) instead of failing to the inverted 3x3.
+    double mx = mul[0];
+    for (int c = 1; c < 3; ++c) {
+        if (mul[c] > mx) mx = mul[c];
+    }
+    if (!std::isfinite(mx) || mx <= 0.0) {
+        return ColorTemp();
+    }
+    for (int c = 0; c < 3; ++c) {
+        if (!std::isfinite(mul[c]) || mul[c] < mx * 1.0e-4) {
+            mul[c] = mx * 1.0e-4;
+        }
+    }
+    ColorTemp ct(mul[0], mul[1], mul[2], 1.0, observer);
+    if (ct.getTemp() < 0) {
+        return ColorTemp();
+    }
+    // [WBPROBE 临时实验] 对比 imatrices 中性点(当前)与 DCP cameraNeutralForWhite(ppp 所用)
+    // 在同一目标白下推出的 WB 乘数,确认 2000K 绿偏是否源于 WB 中性点基的差异。PMG_RAW_WBPROBE 开。
+    if (std::getenv("PMG_RAW_WBPROBE")) {
+        double mx_im = std::max(mul[0], std::max(mul[1], mul[2]));
+        DCPProfileApplyState st;
+        DCPProfile* dcp = getDCP(cmp, st);
+        double ndcp[3] = {0, 0, 0}, muld[3] = {0, 0, 0}, mxd = 0;
+        int hasDcp = 0;
+        if (dcp) {
+            const std::array<double, 3> a = dcp->cameraNeutralForWhite({target_xy[0], target_xy[1]}, 0);
+            for (int c = 0; c < 3; ++c) ndcp[c] = a[c];
+            const double vd[3] = {ri->get_pre_mul(0) * ndcp[0], ri->get_pre_mul(1) * ndcp[1], ri->get_pre_mul(2) * ndcp[2]};
+            for (int c = 0; c < 3; ++c)
+                muld[c] = imatrices.rgb_cam[c][0] * vd[0] + imatrices.rgb_cam[c][1] * vd[1] + imatrices.rgb_cam[c][2] * vd[2];
+            mxd = std::max(muld[0], std::max(muld[1], muld[2]));
+            hasDcp = 1;
+        }
+        std::fprintf(stderr,
+            "[WBPROBE] xy=(%.4f,%.4f) imatNeutral=(%.4f,%.4f,%.4f) imatMulNorm=(%.3f,%.3f,%.3f) ct=%.0fK | dcp=%d dcpNeutral=(%.4f,%.4f,%.4f) dcpMulNorm=(%.3f,%.3f,%.3f)\n",
+            target_xy[0], target_xy[1], n_tg[0], n_tg[1], n_tg[2],
+            mx_im > 0 ? mul[0] / mx_im : 0, mx_im > 0 ? mul[1] / mx_im : 0, mx_im > 0 ? mul[2] / mx_im : 0,
+            ct.getTemp(), hasDcp, ndcp[0], ndcp[1], ndcp[2],
+            mxd > 0 ? muld[0] / mxd : 0, mxd > 0 ? muld[1] / mxd : 0, mxd > 0 ? muld[2] / mxd : 0);
+    }
+    return ct;
+}
+
+bool RawImageSource::rawWbDcpNeutralCorrection(const ColorManagementParams &cmp,
+                                               const double base_xy[2], const double target_xy[2], double out_corr[3])
+{
+    if (!base_xy || !target_xy || !out_corr) {
+        return false;
+    }
+    DCPProfileApplyState st;
+    DCPProfile *dcp = getDCP(cmp, st);
+    if (!dcp) {
+        return false; // 无 DCP：render-at-white 的 imatrices 基即最终基，无需校正。
+    }
+    double n_imat[3];
+    if (!fallbackCamNeutral(base_xy, n_imat)) { // getImage 在 base 白点施加的相机增益 ∝ 1/n_imat(base)
+        return false;
+    }
+    const std::array<double, 3> n_dcp = dcp->cameraNeutralForWhite({target_xy[0], target_xy[1]}, 0);
+    double corr[3];
+    for (int c = 0; c < 3; ++c) {
+        if (!(n_dcp[c] > 0.0) || !(n_imat[c] > 0.0) ||
+            !std::isfinite(n_dcp[c]) || !std::isfinite(n_imat[c])) {
+            return false;
+        }
+        corr[c] = n_imat[c] / n_dcp[c]; // 把等效相机增益从 1/n_imat(base) 校到 1/n_dcp(target)
+    }
+    const double mx = std::max(corr[0], std::max(corr[1], corr[2]));
+    if (!(mx > 0.0) || !std::isfinite(mx)) {
+        return false;
+    }
+    for (int c = 0; c < 3; ++c) {
+        out_corr[c] = corr[c] / mx; // 按 max 归一：全部 <=1，相机空间正缩放、不出色域
+    }
+    return true;
+}
+
+bool RawImageSource::applyDcpLookTable(const ColorManagementParams &cmp, Imagefloat *img, int width, int height)
+{
+    if (!img || width <= 0 || height <= 0) {
+        return false;
+    }
+    DCPProfileApplyState st;
+    DCPProfile *dcp = getDCP(cmp, st);
+    if (!dcp || !dcp->getHasLookTable()) {
+        return false;
+    }
+    const Glib::ustring ws = cmp.workingProfile.empty() ? Glib::ustring("ProPhoto") : cmp.workingProfile;
+    // 只施 LookTable：不走 DCP tone curve(自研 ppp postchain 负责)、不加 baseline exposure(+1EV 基线负责)。
+    dcp->setStep2ApplyState(ws, false, true, false, st);
+    // step2ApplyTile 按通道连续、行距 tile_width 处理；拷到扁平缓冲后逐图施加,再写回(仅 commit/导出路径)。
+    const size_t n = size_t(width) * size_t(height);
+    std::vector<float> rb(n), gb(n), bb(n);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const size_t i = size_t(y) * width + x;
+            rb[i] = img->r(y, x);
+            gb[i] = img->g(y, x);
+            bb[i] = img->b(y, x);
+        }
+    }
+    dcp->step2ApplyTile(rb.data(), gb.data(), bb.data(), width, height, width, st);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const size_t i = size_t(y) * width + x;
+            img->r(y, x) = rb[i];
+            img->g(y, x) = gb[i];
+            img->b(y, x) = bb[i];
+        }
+    }
+    return true;
+}
+
+bool RawImageSource::rawNeutralWhite(const ColorManagementParams &cmp, const double prophoto_rgb[3],
+                                     double out_white_xy[2])
+{
+    if (!prophoto_rgb || !out_white_xy) {
+        return false;
+    }
+    double as_shot[2];
+    if (!getAsShotWhiteXy(cmp, as_shot)) {
+        return false;
+    }
+    const Glib::ustring ws = cmp.workingProfile.empty() ? Glib::ustring("ProPhoto") : cmp.workingProfile;
+    double C_as[3][3], inv_as[3][3], n_as[3];
+    DCPProfileApplyState st;
+    DCPProfile *dcp = getDCP(cmp, st);
+    if (dcp) {
+        if (!dcp->cameraToWorkingMatrix({as_shot[0], as_shot[1]}, ws, 0, &C_as[0][0])) {
+            return false;
+        }
+        const std::array<double, 3> a = dcp->cameraNeutralForWhite({as_shot[0], as_shot[1]}, 0);
+        for (int i = 0; i < 3; ++i) n_as[i] = a[i];
+    } else {
+        double C[9];
+        if (!fallbackCamToWorking(ws, C)) {
+            return false;
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) C_as[i][j] = C[i * 3 + j];
+        }
+        if (!fallbackCamNeutral(as_shot, n_as)) {
+            return false;
+        }
+    }
+    inverse33(C_as, inv_as);  // working -> camera
+    // The session plane was balanced at as-shot: render = C * diag(1/neutral).
+    // So the unbalanced camera response is diag(neutral(as-shot)) * inv(C) * rgb.
+    DCPProfile::Triple neutral;
+    for (int r = 0; r < 3; ++r) {
+        const double cam = inv_as[r][0] * prophoto_rgb[0] + inv_as[r][1] * prophoto_rgb[1] +
+                           inv_as[r][2] * prophoto_rgb[2];
+        neutral[r] = cam * n_as[r];
+    }
+    double mx = neutral[0];
+    for (int r = 1; r < 3; ++r) {
+        if (neutral[r] > mx) mx = neutral[r];
+    }
+    if (!(mx > 0.0)) {
+        return false;
+    }
+    for (int r = 0; r < 3; ++r) {
+        neutral[r] /= mx;
+        if (!(neutral[r] > 0.0) || !std::isfinite(neutral[r])) {
+            return false;
+        }
+    }
+    double x, y;
+    if (dcp) {
+        const std::array<double, 2> xy = dcp->neutralToWhiteXy(neutral, 0);
+        x = xy[0];
+        y = xy[1];
+    } else {
+        ImageMatrices *im = getImageMatrices();
+        if (!im) {
+            return false;
+        }
+        double XYZ[3] = {0, 0, 0};
+        for (int i = 0; i < 3; ++i) {
+            XYZ[i] = im->xyz_cam[i][0] * neutral[0] + im->xyz_cam[i][1] * neutral[1] +
+                     im->xyz_cam[i][2] * neutral[2];
+        }
+        const double s = XYZ[0] + XYZ[1] + XYZ[2];
+        if (!(s > 0.0)) {
+            return false;
+        }
+        x = XYZ[0] / s;
+        y = XYZ[1] / s;
+    }
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    out_white_xy[0] = x;
+    out_white_xy[1] = y;
+    return true;
+}
+
 void RawImageSource::convertColorSpace(Imagefloat* image, const ColorManagementParams &cmp, const ColorTemp &wb)
 {
     noiseModel.valid = false;

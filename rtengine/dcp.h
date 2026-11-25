@@ -65,6 +65,26 @@ public:
     Illuminants getIlluminants() const;
     bool isValid() const;
 
+    // White xy (CIE 1931) that renders a camera-space neutral (DNG
+    // AsShotNeutral, max-normalized) neutral, using the profile color
+    // matrices. preferred_illuminant: 0 auto, 1/2 force a matrix.
+    std::array<double, 2> neutralToWhiteXy(const Triple& neutral, int preferred_illuminant) const
+    {
+        return neutralToXy(neutral, preferred_illuminant);
+    }
+
+    // Camera RGB -> linear working-space (e.g. ProPhoto) matrix for a given
+    // CIE 1931 white xy, via the DNG forward model (same math as the render).
+    // Returns false on a non-invertible/degenerate result. Row-major out[3][3].
+    bool cameraToWorkingMatrix(const std::array<double, 2>& white_xy,
+                               const Glib::ustring& working_space,
+                               int preferred_illuminant, double out[9]) const;
+
+    // Camera-space neutral (max-normalized) for a given white: ColorMatrix(white)
+    // * XYZ(white). Its reciprocal is the WB gain that balances that white.
+    std::array<double, 3> cameraNeutralForWhite(const std::array<double, 2>& white_xy,
+                                                int preferred_illuminant) const;
+
     void apply(
         Imagefloat* img,
         int preferred_illuminant,
@@ -107,6 +127,9 @@ private:
     Matrix findXyztoCamera(const std::array<double, 2>& white_xy, int preferred_illuminant) const;
     std::array<double, 2> neutralToXy(const Triple& neutral, int preferred_illuminant) const;
     Matrix makeXyzCam(const ColorTemp& white_balance, const Triple& pre_mul, const Matrix& cam_wb_matrix, int preferred_illuminant) const;
+    // The white_xy -> camera->XYZ(D50) half of makeXyzCam, shared with
+    // cameraToWorkingMatrix so the WB queries match the render exactly.
+    Matrix xyzCamForWhiteXy(const std::array<double, 2>& white_xy, int preferred_illuminant) const;
     std::vector<HsbModify> makeHueSatMap(const ColorTemp& white_balance, int preferred_illuminant) const;
     void hsdApply(const HsdTableInfo& table_info, const std::vector<HsbModify>& table_base, float& h, float& s, float& v) const;
 

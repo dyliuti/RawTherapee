@@ -198,6 +198,51 @@ public:
     void getAutoMatchedToneCurve(const procparams::ColorManagementParams &cp, const procparams::RAWParams &rawParams, StandardObserver observer, std::vector<double> &outCurve) override;
     DCPProfile *getDCP(const procparams::ColorManagementParams &cmp, DCPProfileApplyState &as) override;
 
+    // Camera as-shot white as CIE 1931 xy, via the session DCP profile and the
+    // raw as-shot multipliers (DNG AsShotNeutral). False when no DCP resolves
+    // or the multipliers are invalid. out_xy is written only on success.
+    bool getAsShotWhiteXy(const procparams::ColorManagementParams &cmp, double out_xy[2]);
+
+    // as_shot_xy + the target->as-shot transform in linear working space
+    // (identity when target_xy is null or equals as-shot). DNG forward model.
+    bool getRawWhiteBalance(const procparams::ColorManagementParams &cmp, const double *target_xy,
+                            double out_as_shot[2], double out_transform[9]);
+
+    // ColorTemp whose WB multipliers make getImage balance the render at
+    // target_xy, applying WB as positive camera gains BEFORE the color matrix
+    // (so a large shift never clamps blue to zero like a post-render 3x3 does).
+    // Uses the same DCP cameraNeutralForWhite model as getRawWhiteBalance.
+    // Returns an invalid ColorTemp (getTemp() < 0) when no white resolves.
+    ColorTemp colorTempForWhiteXy(const procparams::ColorManagementParams &cmp,
+                                  const double target_xy[2], StandardObserver observer);
+
+    // CIE 1931 xy of the white that renders prophoto_rgb (linear working RGB)
+    // neutral, via the session DCP. False when no DCP / degenerate input.
+    bool rawNeutralWhite(const procparams::ColorManagementParams &cmp, const double prophoto_rgb[3],
+                         double out_white_xy[2]);
+
+    // render-at-white 的 WB 中性点校正：render-at-white 的相机增益来自 imatrices 中性点(∝1/n_imat),
+    // 与 ppp 所用 DCP cameraNeutralForWhite 不一致，低色温处把绿灌多了。返回相机空间逐通道校正
+    // diag(n_imat/n_dcp)(按 max 归一、全部<=1，不出色域)，在 getImage 之后、convertColorSpace 之前
+    // 乘到相机空间数据，使等效相机增益变为 ∝1/n_dcp，与 ppp 同基，且保持矩阵前正增益(不裁蓝)。
+    // 无 DCP / 退化输入时返回 false(不校正)。
+    // base_xy = getImage 施加 WB 的白点(其 imatrices 中性点为分子)，target_xy = 期望对齐的
+    // DCP 目标白(其 DCP 中性点为分母)。常规:base==target;极端 off-locus 时 base 取 as-shot(良态)
+    // 避开 target ColorTemp 的退化。返回 diag(n_imat(base)/n_dcp(target))(按 max 归一)。
+    bool rawWbDcpNeutralCorrection(const procparams::ColorManagementParams &cmp,
+                                   const double base_xy[2], const double target_xy[2], double out_corr[3]);
+
+    // render-at-white 路径施加 DCP LookTable(Adobe "Standard" 外观的 HSV warp,DNG step2)。
+    // 引擎其余路径从不施加 LookTable,而 ppp 会施加;补这步以对齐 ppp 的暖度/饱和度。
+    // 工作在 ProPhoto、保留 out-of-gamut(setUnlessOOG),不施加 DCP tone/baseline(自研 tone 负责)。
+    // 无 DCP / 无 LookTable 时返回 false(不改)。
+    bool applyDcpLookTable(const procparams::ColorManagementParams &cmp, Imagefloat *img, int width, int height);
+private:
+    // Long-tail fallback when no DCP resolves: use the camera built-in matrix.
+    bool fallbackCamToWorking(const Glib::ustring &working_space, double out9[9]);
+    bool fallbackCamNeutral(const double white_xy[2], double out3[3]);
+public:
+
     void convertColorSpace(Imagefloat* image, const procparams::ColorManagementParams &cmp, const ColorTemp &wb) override;
     static bool findInputProfile(Glib::ustring inProfile, cmsHPROFILE embedded, std::string camName, const Glib::ustring &filename, DCPProfile **dcpProf, cmsHPROFILE& in);
     static void colorSpaceConversion(Imagefloat* im, const procparams::ColorManagementParams& cmp, const ColorTemp &wb, double pre_mul[3], cmsHPROFILE embedded, cmsHPROFILE camprofile, double cam[3][3], const std::string &camName, const Glib::ustring &fileName);

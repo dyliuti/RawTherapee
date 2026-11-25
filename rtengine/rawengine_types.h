@@ -27,7 +27,15 @@
 // V3 adds immutable noise evidence snapshots; existing layouts are unchanged.
 // V5 adds an independent reference approximation; all previous layouts unchanged.
 // V6 adds metadata-only native source geometry; V1..V5 layouts are unchanged.
-#define RTE_RAW_SESSION_API_VERSION 6
+// V7 adds RAW white balance queries (get_white_balance/neutral_white); prior
+// layouts are unchanged.
+// V8 adds a stateless as-shot white query (rte_raw_get_as_shot_white) that
+// resolves cam_mul + DCP without demosaic/session creation; layouts unchanged.
+// V9 adds rte_raw_session_render_at_white: re-renders the retained source at a
+// target white (WB as camera gains before the color matrix, like pomraw's
+// finish-at-target-white) without re-decoding/re-demosaicing; requires the
+// session to have been opened with demosaic retention. Prior layouts unchanged.
+#define RTE_RAW_SESSION_API_VERSION 9
 #define RTE_REFERENCE_NOISE_MODEL_VERSION 1
 
 // ===== 解码输出尺寸档位 =====

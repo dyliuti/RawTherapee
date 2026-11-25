@@ -19,6 +19,12 @@ Makefile
 cmake_install.cmake
 install_manifest.txt
 
+build_mac_dylib/*
+build_mac_static/*
+installer/.mac_deps_work/*
+installer/output_mac_deps/*
+installer/output_mac_static/*
+installer/output_mac_dylib/*
 build/*
 build_arm/*
 build_ios/*

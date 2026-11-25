@@ -111,6 +111,53 @@ int RAWENGINE_API rte_raw_session_get_dimensions(const rte_raw_session* session,
 int RAWENGINE_API rte_raw_session_get_linear(const rte_raw_session* session,
                                             rte_linear_rgb_view* view);
 
+// V7 white balance. Camera as-shot white and the target->as-shot transform for
+// the session source, mirroring the PRO/pomraw RAW white-balance contract.
+// as_shot_xy receives the CIE 1931 xy of the camera as-shot white (always set
+// on success). target_xy (NULL = as-shot) selects a target white; transform
+// receives the row-major 3x3 applied in linear ProPhoto that renders a plane
+// balanced at as-shot as if balanced at target (identity when target is NULL
+// or equals as-shot). Returns 0 on success, -1 invalid args/handle, -2 on
+// failure (no profile/unsupported). Require ABI >= 7.
+int RAWENGINE_API rte_raw_session_get_white_balance(const rte_raw_session* session,
+                                                    const double* target_xy,
+                                                    double* as_shot_xy,
+                                                    double* transform);
+
+// V7. CIE 1931 xy of the white that renders prophoto_rgb (linear ProPhoto,
+// nominal 0..65535) neutral, using the session's DCP profile. Returns 0 on
+// success, -1 invalid args/handle/non-finite input, -2 on failure. ABI >= 7.
+int RAWENGINE_API rte_raw_session_neutral_white(const rte_raw_session* session,
+                                                const double* prophoto_rgb,
+                                                double* white_xy);
+
+// V8 stateless as-shot white: resolve the camera as-shot white (CIE 1931 xy)
+// for a RAW file WITHOUT demosaic, finish or session creation. Loads only the
+// RAW metadata/cam_mul and resolves the same DCP the session path would, so the
+// result matches rte_raw_session_get_white_balance's as_shot_xy for the same
+// file and options. Intended for instant UI display on image switch before a
+// preview renders. Init must precede the call; RAW contents are identified
+// regardless of filename suffix. NULL options means FULL/default demosaic/no
+// lens override (demosaic/lens never affect the result but are validated for
+// parity with source open). as_shot_xy (2 doubles) is set only on success.
+// Returns 0 on success, -1 invalid arguments, -2 on load/no-profile/unsupported.
+// Require ABI >= 8.
+int RAWENGINE_API rte_raw_get_as_shot_white(const char* filename,
+                                            const rte_decode_options* options,
+                                            double* as_shot_xy);
+
+// V9 render-at-white. Re-render the retained source at target_xy (CIE 1931 xy),
+// applying white balance as positive camera gains BEFORE the color matrix (like
+// a fresh decode at that white) WITHOUT re-decoding/re-demosaicing. view
+// receives a borrowed pointer to tightly packed RGBRGB linear ProPhoto floats
+// (same units/layout as rte_raw_session_get_linear), valid until the next
+// render-at-white call or session close. Requires a source session opened with
+// demosaic retention; returns 0 on success, -1 invalid args/handle, -2 when
+// unavailable (non-RAW / no DCP / demosaic flushed). Require ABI >= 9.
+int RAWENGINE_API rte_raw_session_render_at_white(rte_raw_session* session,
+                                                  const double* target_xy,
+                                                  rte_linear_rgb_view* view);
+
 // NULL + count=0 is the lossless no-edit path (no interleaved roundtrip).
 // Otherwise edited must contain exactly view.count finite floats in the same
 // layout/units. Input is borrowed only for this call. Session remains reusable.

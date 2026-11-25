@@ -90,4 +90,29 @@ struct WorkingImageSessionGeometry {
 };
 WorkingImageSessionGeometry getWorkingImageSessionGeometry(const WorkingImageSession* session);
 
+// RAW white balance of the session source. as_shot_xy receives the camera
+// as-shot white (CIE 1931 xy); target_xy (nullptr = as-shot) selects a target
+// white and transform receives the row-major 3x3 applied in linear ProPhoto
+// (identity when target is null or equals as-shot). Returns false when the
+// source is not a RAW with a usable DCP profile. Same serialization as get.
+bool getWorkingImageSessionWhiteBalance(
+    const WorkingImageSession* session, const double* target_xy,
+    double* as_shot_xy, double* transform);
+
+// CIE 1931 xy of the white that renders prophoto_rgb (linear working RGB)
+// neutral, via the session's DCP. False when unavailable. Same serialization.
+bool getWorkingImageSessionNeutralWhite(
+    const WorkingImageSession* session, const double* prophoto_rgb, double* white_xy);
+
+// Re-renders the retained source at target_xy (CIE 1931 xy), applying white
+// balance as positive camera gains BEFORE the color matrix (like a fresh decode
+// at that white), WITHOUT re-decoding/re-demosaicing. Returns a borrowed pointer
+// to tightly packed RGBRGB linear ProPhoto floats (same units as get), valid
+// until the next render-at-white call or destroy; nullptr when unavailable
+// (non-RAW, no DCP, or the session was opened with demosaic flushed). Requires
+// the source session to have been created with flush=false.
+const float* getWorkingImageSessionReWhite(
+    WorkingImageSession* session, const double* target_xy,
+    int& width, int& height, std::size_t& floatCount);
+
 } // namespace rtengine

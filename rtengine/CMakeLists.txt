@@ -430,3 +430,31 @@ if(BUILD_CAMERA_NOISE_PROFILES_TEST)
         CXX_STANDARD 11 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
     add_test(NAME camera_noise_profiles COMMAND camera_noise_profiles_test)
 endif()
+
+option(BUILD_RTE_WB_PROBE "Build the V7 RAW white-balance probe" OFF)
+if(BUILD_RTE_WB_PROBE)
+    # Same rtgui stubs rawengine-cli needs to satisfy librtengine.a references
+    # (Options, MultiLangMgr, EditSubscriber, EditDataProvider).
+    add_executable(rte_wb_probe
+        ../tests/rte_wb_probe.cpp
+        ${CMAKE_SOURCE_DIR}/rtgui/options.cc
+        ${CMAKE_SOURCE_DIR}/rtgui/multilangmgr.cc
+        ${CMAKE_SOURCE_DIR}/rtgui/editcallbacks.cc
+        ${CMAKE_SOURCE_DIR}/rtgui/pathutils.cc
+        ${CMAKE_SOURCE_DIR}/rtgui/paramsedited.cc
+    )
+    target_include_directories(rte_wb_probe PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_BINARY_DIR}/rtgui)
+    target_compile_definitions(rte_wb_probe PRIVATE RAWENGINE_EXPORTS)
+    set_target_properties(rte_wb_probe PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+    # Static-deps builds (RAWENGINE_ONLY) resolve bare -lintl from the bundled
+    # deps; full RawTherapee builds use homebrew (dynamic) glib/intl.
+    if(RAWENGINE_ONLY AND EXISTS "${CMAKE_SOURCE_DIR}/installer/output_mac_deps/macos-arm64/lib")
+        target_link_directories(rte_wb_probe PRIVATE
+            ${CMAKE_SOURCE_DIR}/installer/output_mac_deps/macos-arm64/lib)
+    endif()
+    target_link_libraries(rte_wb_probe rtengine)
+endif()
+

@@ -1784,7 +1784,11 @@ DCPProfile::Matrix DCPProfile::makeXyzCam(const ColorTemp& white_balance, const 
        do it, which is a bit different from RT's own white balance model at the time of writing.
        When RT's white balance can make use of the DCP color matrices we could use that instead. */
     const std::array<double, 2> white_xy = neutralToXy(neutral, preferred_illuminant);
+    return xyzCamForWhiteXy(white_xy, preferred_illuminant);
+}
 
+DCPProfile::Matrix DCPProfile::xyzCamForWhiteXy(const std::array<double, 2>& white_xy, int preferred_illuminant) const
+{
     bool has_fwd_1 = has_forward_matrix_1;
     bool has_fwd_2 = has_forward_matrix_2;
     bool has_col_1 = has_color_matrix_1;
@@ -1937,6 +1941,47 @@ DCPProfile::Matrix DCPProfile::makeXyzCam(const ColorTemp& white_balance, const 
     }
 
     return res;
+}
+
+bool DCPProfile::cameraToWorkingMatrix(const std::array<double, 2>& white_xy,
+                                       const Glib::ustring& working_space,
+                                       int preferred_illuminant, double out[9]) const
+{
+    if (!out || !std::isfinite(white_xy[0]) || !std::isfinite(white_xy[1])) {
+        return false;
+    }
+    // camera -> XYZ(D50): the same matrix the render builds for this white.
+    const Matrix cam_to_xyz = xyzCamForWhiteXy(white_xy, preferred_illuminant);
+    // XYZ(D50) -> working space (ProPhoto for the session linear view).
+    const TMatrix work_inv = ICCStore::getInstance()->workingSpaceInverseMatrix(working_space);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double v = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                v += work_inv[i][k] * cam_to_xyz[k][j];
+            }
+            if (!std::isfinite(v)) {
+                return false;
+            }
+            out[i * 3 + j] = v;
+        }
+    }
+    return true;
+}
+
+std::array<double, 3> DCPProfile::cameraNeutralForWhite(const std::array<double, 2>& white_xy,
+                                                        int preferred_illuminant) const
+{
+    const Matrix m = findXyztoCamera(white_xy, preferred_illuminant);
+    const Triple n = multiply3x3_v3(m, xyToXyz(white_xy));
+    std::array<double, 3> out = {n[0], n[1], n[2]};
+    const double mx = std::max({out[0], out[1], out[2]});
+    if (mx > 0.0) {
+        for (double& v : out) {
+            v /= mx;
+        }
+    }
+    return out;
 }
 
 std::vector<DCPProfile::HsbModify> DCPProfile::makeHueSatMap(const ColorTemp& white_balance, int preferred_illuminant) const
