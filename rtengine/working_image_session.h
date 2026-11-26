@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
+#include "dcp.h"
 #include "raw_noise_model.h"
 
 namespace rtengine {
@@ -114,5 +116,25 @@ bool getWorkingImageSessionNeutralWhite(
 const float* getWorkingImageSessionReWhite(
     WorkingImageSession* session, const double* target_xy,
     int& width, int& height, std::size_t& floatCount);
+
+// 场景线性会话（RAWParams::sceneLinearDng）在某白点下的色彩上下文；见 rte_raw_color_context。
+struct SessionColorContext {
+    bool sceneLinear = false;
+    double whiteXy[2] = {0, 0};
+    double asShotXy[2] = {0, 0};
+    double cameraWhite[3] = {1, 1, 1};
+    double headroomEv = 0.0;
+    double cameraToWorking[9] = {};
+    double baselineExposureEv = 0.0;
+    bool hasRuleBaselineExposure = false; // baselineExposureEv 来自 ppp 机型规则
+    std::string canonicalCamera;
+    DCPProfile::ColorContextExport dcp;
+    std::string profilePath;
+};
+
+// white_xy == nullptr: the white the current plane was rendered at. False when the
+// session is not a RAW source with a DCP. Same serialization as get.
+bool getWorkingImageSessionColorContext(
+    const WorkingImageSession* session, const double* white_xy, SessionColorContext& out);
 
 } // namespace rtengine

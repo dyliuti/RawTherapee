@@ -944,6 +944,7 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
 
             // Update white level in case LibRaw::unpack() read a new value.
             maximum = libraw->imgdata.color.maximum;
+            captureSceneLinearLevelInputs();
 
             auto &rd = libraw->imgdata.rawdata;
             raw_image = rd.raw_image;
@@ -1814,4 +1815,45 @@ DCraw::dcraw_coeff_overrides(const char make[], const char model[], const int is
     }
 
     return false;
+}
+
+void rtengine::RawImage::captureSceneLinearLevelInputs()
+{
+    // LibRaw unpack 之后的元数据，供场景线性管线按 ppp 机型规则解析电平与 BaselineExposure。
+    if (!libraw) {
+        return;
+    }
+    const auto& d = libraw->imgdata;
+    ppp_compat::LevelInputs in;
+    in.path = filename.raw();
+    in.make = d.idata.normalized_make[0] ? d.idata.normalized_make : d.idata.make;
+    in.model = d.idata.normalized_model[0] ? d.idata.normalized_model : d.idata.model;
+    in.iso = int(std::lround(d.other.iso_speed));
+    in.rawBitDepth = int(d.color.raw_bps);
+    in.rawWidth = d.sizes.raw_width;
+    in.rawHeight = d.sizes.raw_height;
+    in.dng = d.idata.dng_version != 0;
+    in.preDemosaiced = d.idata.filters == 0;
+    in.black = d.color.black;
+    in.cblack.assign(std::begin(d.color.cblack), std::end(d.color.cblack));
+    for (int i = 0; i < 4; ++i) {
+        in.linearMax[i] = float(d.color.linear_max[i]);
+        in.canonChannelBlack[i] = d.makernotes.canon.ChannelBlackLevel[i];
+    }
+    in.maximum = d.color.maximum;
+    in.canonAverageBlack = d.makernotes.canon.AverageBlackLevel;
+    in.canonSpecularWhite = d.makernotes.canon.SpecularWhiteLevel;
+    in.canonNormalWhite = d.makernotes.canon.NormalWhiteLevel;
+    in.canonHighlightTonePriority = d.makernotes.canon.HighlightTonePriority;
+    in.olympusSensorCalibration = {{d.makernotes.olympus.SensorCalibration[0], d.makernotes.olympus.SensorCalibration[1]}};
+    for (int c = 0; c < 4; ++c) {
+        in.wbDaylight[c] = d.color.WB_Coeffs[LIBRAW_WBI_Daylight][c];
+        in.wbShade[c] = d.color.WB_Coeffs[LIBRAW_WBI_Shade][c];
+    }
+    try {
+        sceneLinearLevels = ppp_compat::ResolveSceneLinearLevels(in);
+        sceneLinearLevelsValid = true;
+    } catch (...) {
+        sceneLinearLevelsValid = false;
+    }
 }

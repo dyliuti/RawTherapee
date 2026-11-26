@@ -861,7 +861,8 @@ DCPProfile::DCPProfile(const Glib::ustring& filename) :
         TAG_KEY_PROFILE_LOOK_TABLE_DATA = 50982,
         TAG_KEY_PROFILE_HUE_SAT_MAP_ENCODING = 51107,
         TAG_KEY_PROFILE_LOOK_TABLE_ENCODING = 51108,
-        TAG_KEY_BASELINE_EXPOSURE_OFFSET = 51109
+        TAG_KEY_BASELINE_EXPOSURE_OFFSET = 51109,
+        TAG_KEY_DEFAULT_BLACK_RENDER = 51110
     };
 
     static const float adobe_camera_raw_default_curve[] = {
@@ -1287,6 +1288,8 @@ DCPProfile::DCPProfile(const Glib::ustring& filename) :
         baseline_exposure_offset = md.toDouble(TAG_KEY_BASELINE_EXPOSURE_OFFSET);
     }
 
+    default_black_render = md.find(TAG_KEY_DEFAULT_BLACK_RENDER) ? md.toInt(TAG_KEY_DEFAULT_BLACK_RENDER) : -1;
+
     // Read tone curve points, if any, but disable to RTs own profiles
     if (md.find(TAG_KEY_PROFILE_TONE_CURVE)) {
         std::vector<double> curve_points = {
@@ -1306,7 +1309,10 @@ DCPProfile::DCPProfile(const Glib::ustring& filename) :
 
             curve_points.push_back(x);
             curve_points.push_back(y);
+            tone_curve_xy.push_back(float(x));
+            tone_curve_xy.push_back(float(y));
         }
+        tone_curve_source = 1;
 
         if (!curve_is_linear) {
             // Create the curve
@@ -1327,7 +1333,10 @@ DCPProfile::DCPProfile(const Glib::ustring& filename) :
                 const double y = adobe_camera_raw_default_curve[i];
                 curve_points.push_back(x);
                 curve_points.push_back(y);
+                tone_curve_xy.push_back(float(x));
+                tone_curve_xy.push_back(float(y));
             }
+            tone_curve_source = 2;
 
             has_tone_curve = true;
             tone_curve.Set(DiagonalCurve(curve_points, CURVES_MIN_POLY_POINTS));
@@ -1663,8 +1672,11 @@ void DCPProfile::step2ApplyTile(float* rc, float* gc, float* bc, int width, int 
     }
 }
 
-DCPProfile::Matrix DCPProfile::findXyztoCamera(const std::array<double, 2>& white_xy, int preferred_illuminant) const
+DCPProfile::Matrix DCPProfile::findXyztoCamera(const std::array<double, 2>& white_xy, int preferred_illuminant,
+                                               const CameraCalibration* cal) const
 {
+    const Matrix color_matrix_1 = cal ? multiply3x3(cal->cc1, this->color_matrix_1) : this->color_matrix_1;
+    const Matrix color_matrix_2 = cal ? multiply3x3(cal->cc2, this->color_matrix_2) : this->color_matrix_2;
     bool has_col_1 = has_color_matrix_1;
     bool has_col_2 = has_color_matrix_2;
 
@@ -1711,7 +1723,8 @@ DCPProfile::Matrix DCPProfile::findXyztoCamera(const std::array<double, 2>& whit
     }
 }
 
-std::array<double, 2> DCPProfile::neutralToXy(const Triple& neutral, int preferred_illuminant) const
+std::array<double, 2> DCPProfile::neutralToXy(const Triple& neutral, int preferred_illuminant,
+                                              const CameraCalibration* cal) const
 {
     enum {
         MAX_PASSES = 30
@@ -1720,7 +1733,7 @@ std::array<double, 2> DCPProfile::neutralToXy(const Triple& neutral, int preferr
     std::array<double, 2> last_xy = {0.3457, 0.3585}; // D50
 
     for (unsigned int pass = 0; pass < MAX_PASSES; ++pass) {
-        const Matrix& xyz_to_camera = findXyztoCamera(last_xy, preferred_illuminant);
+        const Matrix xyz_to_camera = findXyztoCamera(last_xy, preferred_illuminant, cal);
         const Matrix& inv_m = invert3x3(xyz_to_camera);
         const Triple& next_xyz = multiply3x3_v3(inv_m, neutral);
 
@@ -1787,8 +1800,11 @@ DCPProfile::Matrix DCPProfile::makeXyzCam(const ColorTemp& white_balance, const 
     return xyzCamForWhiteXy(white_xy, preferred_illuminant);
 }
 
-DCPProfile::Matrix DCPProfile::xyzCamForWhiteXy(const std::array<double, 2>& white_xy, int preferred_illuminant) const
+DCPProfile::Matrix DCPProfile::xyzCamForWhiteXy(const std::array<double, 2>& white_xy, int preferred_illuminant,
+                                                const CameraCalibration* cal) const
 {
+    const Matrix color_matrix_1 = cal ? multiply3x3(cal->cc1, this->color_matrix_1) : this->color_matrix_1;
+    const Matrix color_matrix_2 = cal ? multiply3x3(cal->cc2, this->color_matrix_2) : this->color_matrix_2;
     bool has_fwd_1 = has_forward_matrix_1;
     bool has_fwd_2 = has_forward_matrix_2;
     bool has_col_1 = has_color_matrix_1;
@@ -1882,15 +1898,24 @@ DCPProfile::Matrix DCPProfile::xyzCamForWhiteXy(const std::array<double, 2>& whi
 
         // adapted from dng_color_spec::SetWhiteXY
         const Triple camera_white = multiply3x3_v3(color_matrix, white_xyz);
-        const Matrix white_diag = {
-            {
-                {camera_white[0], 0, 0},
-                {0, camera_white[1], 0},
-                {0, 0, camera_white[2]}
-            }
-        };
+        if (cal) {
+            // CameraToPCS = FM · diag(1/refW) · inv(CC)，refW = inv(CC)·CameraWhite（dng_color_spec）。
+            const Matrix cc = mix >= 1.0 ? cal->cc1 : (mix <= 0.0 ? cal->cc2 : mix3x3(cal->cc1, mix, cal->cc2, 1.0 - mix));
+            const Matrix inv_cc = invert3x3(cc);
+            const Triple ref_white = multiply3x3_v3(inv_cc, camera_white);
+            const Matrix ref_diag = {{{ref_white[0], 0, 0}, {0, ref_white[1], 0}, {0, 0, ref_white[2]}}};
+            cam_xyz = invert3x3(multiply3x3(fwd, multiply3x3(invert3x3(ref_diag), inv_cc)));
+        } else {
+            const Matrix white_diag = {
+                {
+                    {camera_white[0], 0, 0},
+                    {0, camera_white[1], 0},
+                    {0, 0, camera_white[2]}
+                }
+            };
 
-        cam_xyz = invert3x3(multiply3x3(fwd, invert3x3(white_diag)));
+            cam_xyz = invert3x3(multiply3x3(fwd, invert3x3(white_diag)));
+        }
     } else {
         constexpr Triple white_d50 = {0.3457, 0.3585, 0.2958}; // D50
 
@@ -1945,13 +1970,14 @@ DCPProfile::Matrix DCPProfile::xyzCamForWhiteXy(const std::array<double, 2>& whi
 
 bool DCPProfile::cameraToWorkingMatrix(const std::array<double, 2>& white_xy,
                                        const Glib::ustring& working_space,
-                                       int preferred_illuminant, double out[9]) const
+                                       int preferred_illuminant, double out[9],
+                                       const CameraCalibration* cal) const
 {
     if (!out || !std::isfinite(white_xy[0]) || !std::isfinite(white_xy[1])) {
         return false;
     }
     // camera -> XYZ(D50): the same matrix the render builds for this white.
-    const Matrix cam_to_xyz = xyzCamForWhiteXy(white_xy, preferred_illuminant);
+    const Matrix cam_to_xyz = xyzCamForWhiteXy(white_xy, preferred_illuminant, cal);
     // XYZ(D50) -> working space (ProPhoto for the session linear view).
     const TMatrix work_inv = ICCStore::getInstance()->workingSpaceInverseMatrix(working_space);
     for (int i = 0; i < 3; ++i) {
@@ -1970,9 +1996,10 @@ bool DCPProfile::cameraToWorkingMatrix(const std::array<double, 2>& white_xy,
 }
 
 std::array<double, 3> DCPProfile::cameraNeutralForWhite(const std::array<double, 2>& white_xy,
-                                                        int preferred_illuminant) const
+                                                        int preferred_illuminant,
+                                                        const CameraCalibration* cal) const
 {
-    const Matrix m = findXyztoCamera(white_xy, preferred_illuminant);
+    const Matrix m = findXyztoCamera(white_xy, preferred_illuminant, cal);
     const Triple n = multiply3x3_v3(m, xyToXyz(white_xy));
     std::array<double, 3> out = {n[0], n[1], n[2]};
     const double mx = std::max({out[0], out[1], out[2]});
@@ -1982,6 +2009,60 @@ std::array<double, 3> DCPProfile::cameraNeutralForWhite(const std::array<double,
         }
     }
     return out;
+}
+
+bool DCPProfile::exportColorContext(const std::array<double, 2>& white_xy, ColorContextExport& out) const
+{
+    if (!valid || !std::isfinite(white_xy[0]) || !std::isfinite(white_xy[1]) || white_xy[1] <= 0.0) {
+        return false;
+    }
+    out = ColorContextExport{};
+    // DNG dng_color_spec：双光源权重按白点色温的 1/T 线性插值（与矩阵插值同一权重）。
+    double mix = 1.0;
+    if (!deltas_2.empty() && temperature_1 > 0.0 && temperature_2 > 0.0 && temperature_1 != temperature_2) {
+        const double t = xyCoordToTemperature(white_xy);
+        const bool reverse = temperature_1 > temperature_2;
+        const double t1 = reverse ? temperature_2 : temperature_1;
+        const double t2 = reverse ? temperature_1 : temperature_2;
+        if (t <= t1) {
+            mix = 1.0;
+        } else if (t >= t2) {
+            mix = 0.0;
+        } else {
+            mix = (1.0 / t - 1.0 / t2) / (1.0 / t1 - 1.0 / t2);
+        }
+        if (reverse) {
+            mix = 1.0 - mix;
+        }
+    }
+    out.illuminant_mix = mix;
+    auto exportTable = [](const HsdTableInfo& info, const std::vector<HsbModify>& a,
+                          const std::vector<HsbModify>* b, double wa, HsvTableExport& t) {
+        if (a.empty()) {
+            return;
+        }
+        t.hue_divisions = info.hue_divisions;
+        t.sat_divisions = info.sat_divisions;
+        t.val_divisions = info.val_divisions;
+        t.srgb_value_encoding = info.srgb_gamma;
+        t.data.resize(a.size() * 3);
+        const float w1 = float(wa), w2 = 1.0f - w1;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const HsbModify& p = a[i];
+            const HsbModify q = (b && !b->empty()) ? (*b)[i] : p;
+            t.data[i * 3 + 0] = w1 * p.hue_shift + w2 * q.hue_shift;
+            t.data[i * 3 + 1] = w1 * p.sat_scale + w2 * q.sat_scale;
+            t.data[i * 3 + 2] = w1 * p.val_scale + w2 * q.val_scale;
+        }
+    };
+    exportTable(delta_info, deltas_1, &deltas_2, mix, out.hue_sat_map);
+    exportTable(look_info, look_table, nullptr, 1.0, out.look_table);
+    out.tone_curve_source = tone_curve_source;
+    out.tone_curve_xy = tone_curve_xy;
+    out.has_baseline_exposure_offset = has_baseline_exposure_offset;
+    out.baseline_exposure_offset = has_baseline_exposure_offset ? baseline_exposure_offset : 0.0;
+    out.default_black_render = default_black_render;
+    return true;
 }
 
 std::vector<DCPProfile::HsbModify> DCPProfile::makeHueSatMap(const ColorTemp& white_balance, int preferred_illuminant) const

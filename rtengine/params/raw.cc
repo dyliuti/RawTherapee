@@ -300,7 +300,8 @@ RAWParams::RAWParams() :
     expos(1.0),
     hotPixelFilter(false),
     deadPixelFilter(false),
-    hotdeadpix_thresh(100)
+    hotdeadpix_thresh(100),
+    sceneLinearDng(false)
 {
 }
 
@@ -327,7 +328,8 @@ bool RAWParams::operator ==(const RAWParams& other) const
         && preprocessWB == other.preprocessWB
         && hotPixelFilter == other.hotPixelFilter
         && deadPixelFilter == other.deadPixelFilter
-        && hotdeadpix_thresh == other.hotdeadpix_thresh;
+        && hotdeadpix_thresh == other.hotdeadpix_thresh
+        && sceneLinearDng == other.sceneLinearDng;
 }
 
 bool RAWParams::operator !=(const RAWParams& other) const

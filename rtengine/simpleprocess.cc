@@ -42,6 +42,7 @@
 #include "processingjob.h"
 #include "procparams.h"
 #include "rawimagesource.h"
+#include "ppp_compat/scene_linear_levels.h"
 #include "rawperf.h"
 
 #include "rtengine.h"
@@ -207,7 +208,8 @@ public:
         }
         // The create listener must not outlive the create call.
         pl = nullptr;
-        return true;
+        // 场景线性管线的色彩转换/线性缩放失败（stage_* 置 errorCode）不发布会话。
+        return !(job->pparams.raw.sceneLinearDng && errorCode != 0);
     }
 
     const Imagefloat* session_image() const { return baseImg; }
@@ -215,6 +217,64 @@ public:
     WorkingImageSessionGeometry session_geometry() const
     {
         return {nativeWidth, nativeHeight, fw, fh, sessionResolutionScale};
+    }
+
+    bool session_color_context(const double* white_xy, SessionColorContext& out) const
+    {
+        RawImageSource* raw = dynamic_cast<RawImageSource*>(imgsrc);
+        if (!raw) {
+            return false;
+        }
+        const auto& icm = job->pparams.icm;
+        DCPProfileApplyState as;
+        DCPProfile* dcp = raw->getDCP(icm, as);
+        if (!dcp) {
+            return false;
+        }
+        out = SessionColorContext{};
+        out.sceneLinear = job->pparams.raw.sceneLinearDng;
+        if (!raw->getAsShotWhiteXy(icm, out.asShotXy)) {
+            return false;
+        }
+        double used[2], usedCw[3], usedT[9];
+        const bool haveState = raw->getSceneLinearState(used, usedCw, usedT);
+        std::array<double, 2> w = {out.asShotXy[0], out.asShotXy[1]};
+        if (white_xy) {
+            w = {white_xy[0], white_xy[1]};
+        } else if (haveState) {
+            w = {used[0], used[1]};
+        }
+        if (!std::isfinite(w[0]) || !std::isfinite(w[1]) || !(w[1] > 0.0)) {
+            return false;
+        }
+        DCPProfile::CameraCalibration calStorage;
+        const DCPProfile::CameraCalibration* cal = raw->sceneLinearCalibration(calStorage);
+        const std::array<double, 3> cw = dcp->cameraNeutralForWhite(w, 0, cal);
+        const double cwMin = std::min({cw[0], cw[1], cw[2]});
+        double m[9];
+        if (!(cwMin > 0.0) || !dcp->cameraToWorkingMatrix(w, icm.workingProfile, 0, m, cal)) {
+            return false;
+        }
+        for (int i = 0; i < 3; ++i) {
+            out.cameraWhite[i] = cw[i];
+            for (int j = 0; j < 3; ++j) {
+                out.cameraToWorking[i * 3 + j] = m[i * 3 + j] * cwMin / cw[j];
+            }
+        }
+        out.whiteXy[0] = w[0];
+        out.whiteXy[1] = w[1];
+        out.headroomEv = std::log2(1.0 / cwMin);
+        out.baselineExposureEv = sessionNoiseModel.baselineExposureEV;
+        if (const ppp_compat::SceneLinearLevels* lv = raw->sceneLinearLevels()) {
+            out.canonicalCamera = lv->canonicalCamera;
+            // 专有 RAW 取机型规则；DNG（无格式族）以文件自带 BaselineExposure 为准（ppp default_renderer.cpp:5815）。
+            if (lv->hasBaselineExposure && !lv->formatFamily.empty()) {
+                out.baselineExposureEv = lv->baselineExposureEv;
+                out.hasRuleBaselineExposure = true;
+            }
+        }
+        out.profilePath = icm.inputProfile.raw();
+        return dcp->exportColorContext(w, out.dcp);
     }
 
     // Camera as-shot white (CIE 1931 xy) and the target->as-shot transform in
@@ -251,6 +311,81 @@ public:
     // ProPhoto plane (same layout/units as session_image). Requires the session
     // to have kept its demosaiced data (flush=false) and a RAW source with a
     // usable DCP. Returns false otherwise.
+    // 场景线性管线的预览几何：按 reWhiteResize 记录的裁切 + Lanczos 在线性 RGB 上完成。
+    // 返回新分配的图像（调用方持有），失败返回 nullptr。
+    Imagefloat* cropResizeLinear(ImProcFunctions& ipf, const Imagefloat* src, int outW, int outH,
+                                 double scale) const
+    {
+        const auto& g = reWhiteResize;
+        const Imagefloat* cur = src;
+        std::unique_ptr<Imagefloat> cropped;
+        if (g.cropEnabled) {
+            if (g.cropW <= 0 || g.cropH <= 0 || g.cropX < 0 || g.cropY < 0
+                || g.cropX + g.cropW > src->getWidth() || g.cropY + g.cropH > src->getHeight()) {
+                return nullptr;
+            }
+            cropped.reset(new Imagefloat(g.cropW, g.cropH));
+            for (int y = 0; y < g.cropH; ++y) {
+                for (int x = 0; x < g.cropW; ++x) {
+                    cropped->r(y, x) = src->r(y + g.cropY, x + g.cropX);
+                    cropped->g(y, x) = src->g(y + g.cropY, x + g.cropX);
+                    cropped->b(y, x) = src->b(y + g.cropY, x + g.cropX);
+                }
+            }
+            cur = cropped.get();
+        }
+        if (g.doResize) {
+            std::unique_ptr<Imagefloat> resized(new Imagefloat(outW, outH));
+            ipf.Lanczos(cur, resized.get(), float(scale));
+            return resized.release();
+        }
+        return cur->copy();
+    }
+
+    // 场景线性 render-at-white：从保留的 demosaic 数据重出未平衡相机 RGB，再以目标白点的 DNG
+    // 前向矩阵一次变到 ProPhoto（与 open 同一函数），几何同 open 的线性裁切/缩放。
+    bool session_render_at_white_scene_linear(RawImageSource& raw, const double* target_xy,
+                                              std::vector<float>& out, int& outWidth,
+                                              int& outHeight) const
+    {
+        ImProcFunctions& ipf = *ipf_p;
+        const int fullW = reWhiteResize.active ? reWhiteResize.fullW : fw;
+        const int fullH = reWhiteResize.active ? reWhiteResize.fullH : fh;
+        std::unique_ptr<Imagefloat> full(new Imagefloat(fullW, fullH));
+        raw.getImage(currWB, tr, full.get(), pp, job->pparams.toneCurve, job->pparams.raw);
+        raw.setSceneLinearTargetWhite(target_xy);
+        raw.convertColorSpace(full.get(), job->pparams.icm, currWB);
+        if (raw.sceneLinearFailed()) {
+            return false;
+        }
+        std::unique_ptr<Imagefloat> geo;
+        const Imagefloat* result = full.get();
+        if (reWhiteResize.active) {
+            geo.reset(cropResizeLinear(ipf, full.get(), fw, fh, reWhiteResize.scaleFactor));
+            if (!geo) {
+                return false;
+            }
+            result = geo.get();
+        }
+        const int w = result->getWidth();
+        const int h = result->getHeight();
+        if (w <= 0 || h <= 0) {
+            return false;
+        }
+        out.resize(std::size_t(w) * std::size_t(h) * 3);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const std::size_t i = (std::size_t(y) * w + x) * 3;
+                out[i] = result->r(y, x);
+                out[i + 1] = result->g(y, x);
+                out[i + 2] = result->b(y, x);
+            }
+        }
+        outWidth = w;
+        outHeight = h;
+        return true;
+    }
+
     bool session_render_at_white(const double* target_xy, std::vector<float>& out,
                                  int& outWidth, int& outHeight) const
     {
@@ -260,6 +395,9 @@ public:
         RawImageSource* raw = dynamic_cast<RawImageSource*>(imgsrc);
         if (!raw) {
             return false;
+        }
+        if (job->pparams.raw.sceneLinearDng) {
+            return session_render_at_white_scene_linear(*raw, target_xy, out, outWidth, outHeight);
         }
         const ColorTemp targetWB =
             raw->colorTempForWhiteXy(job->pparams.icm, target_xy, currWB.getObserver());
@@ -1377,6 +1515,11 @@ private:
         } else {
             rawperf::Timer t(perf_name(), "color_convert"); // 输入色彩空间 -> 工作空间（DCP/ICC）
             imgsrc->convertColorSpace(baseImg, params.icm, currWB);
+            if (params.raw.sceneLinearDng && imgsrc->isRAW()
+                && static_cast<RawImageSource*>(imgsrc)->sceneLinearFailed()) {
+                // 场景线性管线要求 DCP；无 DCP 时显式失败，由调用方回退 legacy 会话。
+                errorCode = -2;
+            }
         }
 
         if (captureSessionNoise && imgsrc->isRAW()) {
@@ -2702,6 +2845,21 @@ private:
         reWhiteResize.cropH = params.crop.h;
         reWhiteResize.doResize = (params.resize.allowUpscaling || (imw <= fw && imh <= fh));
 
+        if (params.raw.sceneLinearDng) {
+            // 场景线性平面：裁切/缩放留在线性 RGB 里做（不经 Lab，避免对线性光做非线性平均）。
+            Imagefloat* lin = cropResizeLinear(ipf, baseImg, imw, imh, scale_factor);
+            if (!lin) {
+                errorCode = -2;
+                return;
+            }
+            adjust_procparams(scale_factor);
+            fw = lin->getWidth();
+            fh = lin->getHeight();
+            delete baseImg;
+            baseImg = lin;
+            return;
+        }
+
         std::unique_ptr<LabImage> tmplab(new LabImage(fw, fh));
         ipf.rgb2lab(*baseImg, *tmplab, params.icm.workingProfile);
 
@@ -3029,6 +3187,14 @@ bool getWorkingImageSessionNeutralWhite(
 {
     return session && session->processor
         ? session->processor->session_neutral_white(prophoto_rgb, white_xy)
+        : false;
+}
+
+bool getWorkingImageSessionColorContext(
+    const WorkingImageSession* session, const double* white_xy, SessionColorContext& out)
+{
+    return session && session->processor
+        ? session->processor->session_color_context(white_xy, out)
         : false;
 }
 

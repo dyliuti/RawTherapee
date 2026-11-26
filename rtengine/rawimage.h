@@ -25,6 +25,7 @@
 #include <glibmm/ustring.h>
 
 #include "dcraw.h"
+#include "ppp_compat/scene_linear_levels.h"
 #include "imageformat.h"
 
 
@@ -64,6 +65,11 @@ public:
     unsigned int getFrameCount() const { return is_raw; }
 
     double getBaselineExposure() const { return RT_baseline_exposure; }
+    // 场景线性管线：按 ppp 机型规则解析出的电平与 BaselineExposure（LibRaw unpack 后计算一次）。
+    const ppp_compat::SceneLinearLevels* getSceneLinearLevels() const
+    {
+        return sceneLinearLevelsValid ? &sceneLinearLevels : nullptr;
+    }
  
 protected:
     enum class Decoder {
@@ -78,6 +84,9 @@ protected:
     int maximum_c4[4];
     Decoder decoder{Decoder::DCRAW};
     std::unique_ptr<LibRaw> libraw;
+    ppp_compat::SceneLinearLevels sceneLinearLevels;
+    bool sceneLinearLevelsValid = false;
+    void captureSceneLinearLevelInputs();
     std::unique_ptr<std::remove_pointer<dcrawImage_t>::type[]> image_from_float;
     bool isFoveon() const
     {

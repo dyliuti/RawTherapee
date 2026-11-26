@@ -51,6 +51,12 @@ public:
 
     using Triple = std::array<double, 3>;
     using Matrix = std::array<Triple, 3>;
+    // DNG CameraCalibration1/2（逐机个体校准，AnalogBalance 为单位阵）。场景线性管线按 ppp 由机型规则给出；
+    // 生效时 ColorMatrix_i' = CC_i·CM_i，ForwardMatrix 路径按 dng_color_spec 用 inv(CC) 回到参考相机空间。
+    struct CameraCalibration {
+        Matrix cc1;
+        Matrix cc2;
+    };
 
     explicit DCPProfile(const Glib::ustring& filename);
     ~DCPProfile();
@@ -68,9 +74,10 @@ public:
     // White xy (CIE 1931) that renders a camera-space neutral (DNG
     // AsShotNeutral, max-normalized) neutral, using the profile color
     // matrices. preferred_illuminant: 0 auto, 1/2 force a matrix.
-    std::array<double, 2> neutralToWhiteXy(const Triple& neutral, int preferred_illuminant) const
+    std::array<double, 2> neutralToWhiteXy(const Triple& neutral, int preferred_illuminant,
+                                           const CameraCalibration* cal = nullptr) const
     {
-        return neutralToXy(neutral, preferred_illuminant);
+        return neutralToXy(neutral, preferred_illuminant, cal);
     }
 
     // Camera RGB -> linear working-space (e.g. ProPhoto) matrix for a given
@@ -78,12 +85,32 @@ public:
     // Returns false on a non-invertible/degenerate result. Row-major out[3][3].
     bool cameraToWorkingMatrix(const std::array<double, 2>& white_xy,
                                const Glib::ustring& working_space,
-                               int preferred_illuminant, double out[9]) const;
+                               int preferred_illuminant, double out[9],
+                               const CameraCalibration* cal = nullptr) const;
 
     // Camera-space neutral (max-normalized) for a given white: ColorMatrix(white)
     // * XYZ(white). Its reciprocal is the WB gain that balances that white.
     std::array<double, 3> cameraNeutralForWhite(const std::array<double, 2>& white_xy,
-                                                int preferred_illuminant) const;
+                                                int preferred_illuminant,
+                                                const CameraCalibration* cal = nullptr) const;
+
+    // 场景线性管线导出给调用方的 profile 数据（DNG 语义，未做任何拟合/修正）。
+    struct HsvTableExport {
+        int hue_divisions = 0, sat_divisions = 0, val_divisions = 0; // 0 = 无表
+        bool srgb_value_encoding = false;
+        std::vector<float> data; // DNG 原始顺序，每项 {hue shift(度), sat scale, val scale}
+    };
+    struct ColorContextExport {
+        double illuminant_mix = 1.0;   // HueSatMap1 的权重（按白点 1/T 插值，DNG）
+        HsvTableExport hue_sat_map;    // 已按白点混合
+        HsvTableExport look_table;
+        int tone_curve_source = 0;     // 0 无，1 DCP ProfileToneCurve，2 Adobe 默认曲线
+        std::vector<float> tone_curve_xy;
+        bool has_baseline_exposure_offset = false;
+        double baseline_exposure_offset = 0.0;
+        int default_black_render = -1; // -1 未给出，0 Auto，1 None
+    };
+    bool exportColorContext(const std::array<double, 2>& white_xy, ColorContextExport& out) const;
 
     void apply(
         Imagefloat* img,
@@ -124,12 +151,15 @@ private:
         } pc;
     };
 
-    Matrix findXyztoCamera(const std::array<double, 2>& white_xy, int preferred_illuminant) const;
-    std::array<double, 2> neutralToXy(const Triple& neutral, int preferred_illuminant) const;
+    Matrix findXyztoCamera(const std::array<double, 2>& white_xy, int preferred_illuminant,
+                           const CameraCalibration* cal = nullptr) const;
+    std::array<double, 2> neutralToXy(const Triple& neutral, int preferred_illuminant,
+                                      const CameraCalibration* cal = nullptr) const;
     Matrix makeXyzCam(const ColorTemp& white_balance, const Triple& pre_mul, const Matrix& cam_wb_matrix, int preferred_illuminant) const;
     // The white_xy -> camera->XYZ(D50) half of makeXyzCam, shared with
     // cameraToWorkingMatrix so the WB queries match the render exactly.
-    Matrix xyzCamForWhiteXy(const std::array<double, 2>& white_xy, int preferred_illuminant) const;
+    Matrix xyzCamForWhiteXy(const std::array<double, 2>& white_xy, int preferred_illuminant,
+                            const CameraCalibration* cal = nullptr) const;
     std::vector<HsbModify> makeHueSatMap(const ColorTemp& white_balance, int preferred_illuminant) const;
     void hsdApply(const HsdTableInfo& table_info, const std::vector<HsbModify>& table_base, float& h, float& s, float& v) const;
 
@@ -157,6 +187,9 @@ private:
     short light_source_2;
 
     AdobeToneCurve tone_curve;
+    int tone_curve_source = 0;
+    std::vector<float> tone_curve_xy;
+    int default_black_render = -1;
 };
 
 class DCPProfileApplyState final

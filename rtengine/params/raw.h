@@ -235,6 +235,11 @@ struct RAWParams {
     bool deadPixelFilter;
     int hotdeadpix_thresh;
 
+    // rawengine 场景线性（DNG）色彩管线：getImage 不施加 WB 乘数与 BaselineExposure，
+    // convertColorSpace 按 DNG 前向模型（DCP ColorMatrix/ForwardMatrix 在白点处插值）一次性
+    // 把未平衡相机 RGB 变到线性工作空间。HueSatMap/LookTable/tone 均不施加，由调用方负责。
+    bool sceneLinearDng;
+
     RAWParams();
 
     bool operator ==(const RAWParams& other) const;

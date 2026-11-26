@@ -71,6 +71,7 @@
 #endif
 
 #include "rawimagesource.h"  // findInputProfile
+#include "ppp_compat/scene_linear_levels.h"
 #include "imagefloat.h"
 
 // Fallback for compile-time path macros not defined by RawTherapee's CMake
@@ -179,6 +180,9 @@ struct rte_raw_session {
     int crop_x = 0, crop_y = 0, crop_w = 0, crop_h = 0;
     int sensor_w = 0, sensor_h = 0, orientation = 1;
     rte_raw_session_stage stage = RTE_RAW_SESSION_STAGE_POST_TRANSFORM;
+    int color_pipeline = RTE_COLOR_PIPELINE_LEGACY;
+    // 最近一次 get_color_context 的借用存储。
+    rtengine::SessionColorContext color_context;
 };
 
 static std::set<const rte_raw_session*>& rawengine_sessions()
@@ -3743,6 +3747,48 @@ static void rawengine_fallback_crop(rtengine::InitialImage* ii, bool crop_enable
     }
 }
 
+// 场景线性 DNG source 平面：只保留与色彩无关的规则结果（裁切/边框/去马赛克/镜头/预处理），
+// 撤销所有影调与外观相关项——机型 tone 曲线/expcomp/直方图匹配、DCP HueSatMap/LookTable/
+// tone/BaselineExposureOffset——并统一用相机 as-shot 白平衡与 Standard DCP。
+// 这些都由调用方在场景线性域按 DCP/元数据施加，保证所有机型同一套通用流程。
+static void apply_scene_linear_params(const DecodeCtx& c, rtengine::procparams::ProcParams& p)
+{
+    p.raw.sceneLinearDng = true;
+    // DCP 按 ppp 的机型规范名选取（EXIF 型号如 "Canon EOS R5m2"/"NIKON Z6_3" 由注册表映射到
+    // "Canon EOS R5 Mark II"/"Nikon Z 6 3"），同名多修订时取最高修订（"Standard v2"），
+    // 与 ppp find_dcp_profile 一致；无注册表命中时退回 make+model 精确匹配。
+    bool bound = false;
+    if (c.externalDcp && c.ii) {
+        const auto* src = dynamic_cast<rtengine::RawImageSource*>(c.ii->getImageSource());
+        const ppp_compat::SceneLinearLevels* lv = src ? src->sceneLinearLevels() : nullptr;
+        if (lv && !lv->canonicalCamera.empty()) {
+            const std::string base = to_lowercase(lv->canonicalCamera + " Standard");
+            for (int v = 1; v <= 9; ++v) {
+                const std::string name = v == 1 ? base + ".dcp" : base + " v" + std::to_string(v) + ".dcp";
+                auto it = c.externalDcp->find(name);
+                if (it != c.externalDcp->end()) {
+                    p.icm.inputProfile = it->second;
+                    bound = true;
+                }
+            }
+        }
+    }
+    if (!bound) try_bind_dcp_exact(c, p);
+    p.icm.workingProfile = "ProPhoto";
+    p.icm.toneCurve = false;
+    p.icm.applyHueSatMap = false;
+    p.icm.applyLookTable = false;
+    p.icm.applyBaselineExposureOffset = false;
+    p.wb.enabled = true;
+    p.wb.method = "Camera";
+    const rtengine::procparams::ToneCurveParams defaults;
+    p.toneCurve = defaults;
+    p.toneCurve.histmatching = false;
+    p.toneCurve.fromHistMatching = false;
+    p.toneCurve.autoexp = false;
+    p.toneCurve.expcomp = 0.0;
+}
+
 // 解码实现：decode/session 共用加载、规则、镜头、去马赛克和 job 装配。
 static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
                                  const rte_lens_options* lens_params, int demosaic, int force_raw,
@@ -3818,6 +3864,9 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
         rawperf::Timer t(perf_file, "rules");          // 规则匹配 + 参数装配（含 DCP 查找）
         const auto _s = rawperf::Clock::now();
         apply_rules(ctx, currentParams);
+        if (session && session->color_pipeline == RTE_COLOR_PIPELINE_SCENE_LINEAR_DNG) {
+            apply_scene_linear_params(ctx, currentParams);
+        }
 
         // 用户传入镜头参数时，覆盖规则系统设置的镜头校正
         apply_lens_override(lens_params, currentParams);
@@ -4021,7 +4070,9 @@ static int rawengine_validate_source_options(const rte_decode_options* options)
         && options->scale != RTE_SCALE_3K && options->scale != RTE_SCALE_2K) return -2;
     if (options->demosaic < RTE_DEMOSAIC_DEFAULT || options->demosaic > RTE_DEMOSAIC_NONE
         || (options->force_raw != 0 && options->force_raw != 1)
-        || options->reserved[0] || options->reserved[1]) return -1;
+        || (options->color_pipeline != RTE_COLOR_PIPELINE_LEGACY
+            && options->color_pipeline != RTE_COLOR_PIPELINE_SCENE_LINEAR_DNG)
+        || options->reserved[0]) return -1;
     const auto* lens = options->lens;
     if (lens && (lens->struct_size < static_cast<int>(sizeof(*lens))
                  || lens->mode < RTE_LENS_OFF || lens->mode > RTE_LENS_MANUAL
@@ -4119,6 +4170,9 @@ static int rawengine_session_open(const char* filename,
         if (!rtengine::settings) return -2; // init must precede open
         std::unique_ptr<rte_raw_session> session(new rte_raw_session);
         session->stage = stage;
+        session->color_pipeline = options ? options->color_pipeline : RTE_COLOR_PIPELINE_LEGACY;
+        if (session->color_pipeline != RTE_COLOR_PIPELINE_LEGACY
+            && stage != RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE) return -1;
         const int ret = rawengine_decode_impl(filename, options ? options->scale : RTE_SCALE_FULL,
                                               options ? options->lens : nullptr,
                                               options ? options->demosaic : 0,
@@ -4255,11 +4309,16 @@ extern "C" int RAWENGINE_API rte_raw_get_as_shot_white(const char* filename,
 
         rtengine::procparams::ProcParams params;
         apply_rules(ctx, params);
+        // 场景线性管线：与 source session 同一套 DCP 选取与相机校准，as-shot 与会话一致。
+        const bool sceneLinear =
+            options && options->color_pipeline == RTE_COLOR_PIPELINE_SCENE_LINEAR_DNG;
+        if (sceneLinear) apply_scene_linear_params(ctx, params);
         apply_lens_override(options ? options->lens : nullptr, params);
         // Mirror the session contract: only the ProPhoto working pipeline is
         // supported, so the resolved DCP matches what the render would use.
         if (params.icm.workingProfile != "ProPhoto") return -2;
 
+        raw->setSceneLinearMode(sceneLinear);
         double xy[2] = {0, 0};
         if (!raw->getAsShotWhiteXy(params.icm, xy)) return -2;
         as_shot_xy[0] = xy[0];
@@ -4470,6 +4529,48 @@ extern "C" int RAWENGINE_API rte_raw_session_render_at_white(rte_raw_session* se
         view->data = data;
         view->count = static_cast<uint64_t>(count);
         view->row_stride_bytes = uint64_t(width) * 3 * sizeof(float);
+        return 0;
+    } catch (...) { return -2; }
+}
+
+extern "C" int RAWENGINE_API rte_raw_session_get_color_context(rte_raw_session* session,
+                                                               const double* white_xy,
+                                                               rte_raw_color_context* out)
+{
+    if (!out || out->struct_size < sizeof(*out)) return -1;
+    const uint32_t size = out->struct_size;
+    std::memset(out, 0, sizeof(*out));
+    out->struct_size = size;
+    try {
+        std::lock_guard<std::recursive_mutex> lock(rawengine_mutex());
+        if (!session || !rawengine_sessions().count(session)) return -1;
+        rtengine::SessionColorContext& c = session->color_context;
+        if (!rtengine::getWorkingImageSessionColorContext(session->working.get(), white_xy, c)) return -2;
+        out->scene_linear = c.sceneLinear ? 1 : 0;
+        for (int i = 0; i < 2; ++i) { out->white_xy[i] = c.whiteXy[i]; out->as_shot_xy[i] = c.asShotXy[i]; }
+        for (int i = 0; i < 3; ++i) out->camera_white[i] = c.cameraWhite[i];
+        for (int i = 0; i < 9; ++i) out->camera_to_working[i] = c.cameraToWorking[i];
+        out->headroom_ev = c.headroomEv;
+        // 专有 RAW 取 ppp 机型规则的 BaselineExposure，DNG 取文件标签（见 session_color_context）。
+        out->baseline_exposure_ev = c.baselineExposureEv;
+        out->baseline_exposure_offset_ev = c.dcp.baseline_exposure_offset;
+        out->has_baseline_exposure_offset = c.dcp.has_baseline_exposure_offset ? 1 : 0;
+        out->default_black_render = c.dcp.default_black_render;
+        out->illuminant_mix = c.dcp.illuminant_mix;
+        auto table = [](const rtengine::DCPProfile::HsvTableExport& t, rte_dcp_hsv_table& o) {
+            if (t.data.empty()) return;
+            o.hue_divisions = uint32_t(t.hue_divisions);
+            o.sat_divisions = uint32_t(t.sat_divisions);
+            o.val_divisions = uint32_t(t.val_divisions);
+            o.srgb_value_encoding = t.srgb_value_encoding ? 1 : 0;
+            o.data = t.data.data();
+        };
+        table(c.dcp.hue_sat_map, out->hue_sat_map);
+        table(c.dcp.look_table, out->look_table);
+        out->tone_curve_source = uint32_t(c.dcp.tone_curve_source);
+        out->tone_curve_count = uint32_t(c.dcp.tone_curve_xy.size() / 2);
+        out->tone_curve_xy = c.dcp.tone_curve_xy.empty() ? nullptr : c.dcp.tone_curve_xy.data();
+        std::snprintf(out->profile_path, sizeof(out->profile_path), "%s", c.profilePath.c_str());
         return 0;
     } catch (...) { return -2; }
 }

@@ -35,7 +35,9 @@
 // target white (WB as camera gains before the color matrix, like pomraw's
 // finish-at-target-white) without re-decoding/re-demosaicing; requires the
 // session to have been opened with demosaic retention. Prior layouts unchanged.
-#define RTE_RAW_SESSION_API_VERSION 9
+// V10 adds rte_decode_options.color_pipeline (former reserved[0]) with the
+// scene-linear DNG source plane, and rte_raw_session_get_color_context.
+#define RTE_RAW_SESSION_API_VERSION 10
 #define RTE_REFERENCE_NOISE_MODEL_VERSION 1
 
 // ===== 解码输出尺寸档位 =====
@@ -141,8 +143,51 @@ typedef struct rte_decode_options {
     int                     demosaic;       // rte_demosaic_quality；0=DEFAULT（原 reserved[0]，布局不变）
     int                     force_raw;      // 1=强制按 RAW 解码、忽略扩展名；0=按扩展名判定(默认，原 reserved[0]→现 reserved[1]，布局不变)
                                             // 用于内容是 RAW 但扩展名被误写成 tiff/jpg/png 的情形（如 Android SAF 导入把 ARW 命名为 .tiff）
-    int                     reserved[2];    // 预留，必须置 0
+    int                     color_pipeline; // rte_color_pipeline（原 reserved[0]，布局不变）；仅 source session 接受非 0
+    int                     reserved[1];    // 预留，必须置 0
 } rte_decode_options;
+
+// ===== Source session 色彩管线（ABI V10）=====
+// LEGACY：现有行为（WB 乘数 + 2^BaselineExposure + DCP HueSatMap 烘焙进平面，按机型规则）。
+// SCENE_LINEAR_DNG：平面 = DNG 前向模型 cameraToProPhoto(white)·cam / 2^H（H 见 color context），
+//   线性、不裁剪、nominal 65535；不含 BaselineExposure/HueSatMap/LookTable/tone/机型影调规则，
+//   这些由调用方按 rte_raw_session_get_color_context 施加。需要 DCP，无 DCP 时 open 返回 -2。
+//   预览缩放在线性 RGB 上进行。render_at_white 在此模式下以目标白点重建同一约定的平面。
+typedef enum rte_color_pipeline {
+    RTE_COLOR_PIPELINE_LEGACY = 0,
+    RTE_COLOR_PIPELINE_SCENE_LINEAR_DNG = 1,
+} rte_color_pipeline;
+
+// DCP HSV 表（DNG ProfileHueSatMap / ProfileLookTable 语义与数据顺序）。divisions 为 0 表示无表。
+typedef struct rte_dcp_hsv_table {
+    uint32_t     hue_divisions;
+    uint32_t     sat_divisions;
+    uint32_t     val_divisions;
+    uint32_t     srgb_value_encoding; // 1 = 值轴按 sRGB 编码查表
+    const float* data;                // 借用，3 floats/项 {hue shift 度, sat scale, val scale}
+} rte_dcp_hsv_table;
+
+// ABI V10 色彩上下文：场景线性平面在 white_xy 下的 profile 数据，借用指针在下一次调用或 close 前有效。
+typedef struct rte_raw_color_context {
+    uint32_t          struct_size;        // caller sets sizeof
+    uint32_t          scene_linear;       // 1 = 会话为 SCENE_LINEAR_DNG
+    double            white_xy[2];        // 本上下文对应白点
+    double            as_shot_xy[2];      // 相机 as-shot 白点（未吸附）
+    double            camera_white[3];    // ColorMatrix(white)·XYZ(white)，max 归一
+    double            headroom_ev;        // H = log2(1/min(camera_white))；平面已除以 2^H
+    double            camera_to_working[9]; // 未平衡相机 RGB -> 平面（含 1/2^H），行主序
+    double            baseline_exposure_ev;        // BaselineExposure：DNG 取标签，专有 RAW 取机型默认值（未烘焙进平面）
+    double            baseline_exposure_offset_ev; // DCP BaselineExposureOffset，无则 0
+    uint32_t          has_baseline_exposure_offset;
+    int32_t           default_black_render;        // DCP DefaultBlackRender：-1 未给出，0 Auto，1 None
+    double            illuminant_mix;              // HueSatMap1 权重
+    rte_dcp_hsv_table hue_sat_map;                 // 已按白点混合
+    rte_dcp_hsv_table look_table;
+    uint32_t          tone_curve_source;           // 0 无，1 DCP ProfileToneCurve，2 Adobe 默认曲线
+    uint32_t          tone_curve_count;            // 点数
+    const float*      tone_curve_xy;               // 借用，count*2 floats，x/y in [0,1]
+    char              profile_path[512];
+} rte_raw_color_context;
 
 typedef struct rte_image_buffer {
     void* data;    // 8bit RGBA 像素，rte_image_buffer_free 释放

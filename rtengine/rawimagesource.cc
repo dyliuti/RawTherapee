@@ -773,7 +773,11 @@ void RawImageSource::getImage(const ColorTemp &ctemp, int tran, Imagefloat* imag
     double r, g, b;
     float rm, gm, bm;
 
-    if (ctemp.getTemp() < 0) {
+    // 场景线性 DNG 管线：WB 不在此施加（DNG 前向矩阵在 convertColorSpace 里一并完成）。
+    const bool sceneLinear = raw.sceneLinearDng;
+    sceneLinear_ = sceneLinear;
+
+    if (sceneLinear || ctemp.getTemp() < 0) {
         // no white balance, ie revert the pre-process white balance to restore original unbalanced raw camera color
         rm = ri->get_pre_mul(0);
         gm = ri->get_pre_mul(1);
@@ -820,6 +824,19 @@ void RawImageSource::getImage(const ColorTemp &ctemp, int tran, Imagefloat* imag
 //        rm *= camInitialGain;
 //        gm *= camInitialGain;
 //        bm *= camInitialGain;
+    }
+
+    if (sceneLinear) {
+        // ppp Stage2 归一化：(s - black) / (W - maxBlack)，W 为按机型规则解析的线性化白电平。
+        // 预处理后的数据为 (s - black)·scale_mul[c]，故逐通道乘数取 65535 / ((W - maxBlack)·scale_mul[c])。
+        if (const ppp_compat::SceneLinearLevels* lv = ri->getSceneLinearLevels()) {
+            const double denom = double(lv->stage2White) - double(lv->maximumBlack);
+            if (denom > 0.0 && scale_mul[0] > 0.f && scale_mul[1] > 0.f && scale_mul[2] > 0.f) {
+                rm = float(65535.0 / (denom * scale_mul[0]));
+                gm = float(65535.0 / (denom * scale_mul[1]));
+                bm = float(65535.0 / (denom * scale_mul[2]));
+            }
+        }
     }
 
     defGain = 0.0;
@@ -878,7 +895,7 @@ void RawImageSource::getImage(const ColorTemp &ctemp, int tran, Imagefloat* imag
                 }
 
                 HLRecovery_inpaint(red, green, blue, hrp.hlbl);
-            } else if (hrp.method == "Coloropp"  && ctemp.getTemp() >= 0) {
+            } else if (hrp.method == "Coloropp"  && !sceneLinear && ctemp.getTemp() >= 0) {
                 float s[3] = { rm, gm, bm };
                 highlight_recovery_opposed(s, ctemp, hrp.hlth);
             }
@@ -888,7 +905,7 @@ void RawImageSource::getImage(const ColorTemp &ctemp, int tran, Imagefloat* imag
     }
 
     // now apply the wb coefficients
-    if (ctemp.getTemp() >= 0) {
+    if (!sceneLinear && ctemp.getTemp() >= 0) {
         double r, g, b;
         ctemp.getMultipliers(r, g, b);
         wbMul2Camera(r, g, b);
@@ -902,7 +919,8 @@ void RawImageSource::getImage(const ColorTemp &ctemp, int tran, Imagefloat* imag
     hlmax[1] = clmax[1] * gm;
     hlmax[2] = clmax[2] * bm;
 
-    const float expcomp = std::pow(2, ri->getBaselineExposure());
+    // 场景线性管线不在平面里烘焙 BaselineExposure（仍记录在 noiseModel.baselineExposureEV，调用方在曝光阶段施加）。
+    const float expcomp = sceneLinear ? 1.f : std::pow(2, ri->getBaselineExposure());
     rm *= expcomp;
     gm *= expcomp;
     bm *= expcomp;
@@ -1166,7 +1184,8 @@ bool RawImageSource::getAsShotWhiteXy(const ColorManagementParams &cmp, double o
     }
     double x = 0.0, y = 0.0;
     if (dcpProf) {
-        const std::array<double, 2> xy = dcpProf->neutralToWhiteXy(neutral, 0);
+        DCPProfile::CameraCalibration calStorage;
+        const std::array<double, 2> xy = dcpProf->neutralToWhiteXy(neutral, 0, sceneLinearCalibration(calStorage));
         x = xy[0];
         y = xy[1];
     } else {
@@ -1572,6 +1591,99 @@ bool RawImageSource::rawNeutralWhite(const ColorManagementParams &cmp, const dou
     return true;
 }
 
+const ppp_compat::SceneLinearLevels* RawImageSource::sceneLinearLevels() const
+{
+    return ri ? ri->getSceneLinearLevels() : nullptr;
+}
+
+const DCPProfile::CameraCalibration* RawImageSource::sceneLinearCalibration(DCPProfile::CameraCalibration& storage) const
+{
+    const ppp_compat::SceneLinearLevels* lv = sceneLinear_ ? sceneLinearLevels() : nullptr;
+    if (!lv || !lv->hasCameraCalibration) {
+        return nullptr;
+    }
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            storage.cc1[i][j] = lv->cameraCalibration1[i * 3 + j];
+            storage.cc2[i][j] = lv->cameraCalibration2[i * 3 + j];
+        }
+    }
+    return &storage;
+}
+
+void RawImageSource::setSceneLinearTargetWhite(const double* target_xy)
+{
+    sceneLinearTargetValid_ = target_xy && std::isfinite(target_xy[0]) && std::isfinite(target_xy[1])
+                              && target_xy[1] > 0.0;
+    if (sceneLinearTargetValid_) {
+        sceneLinearTarget_[0] = target_xy[0];
+        sceneLinearTarget_[1] = target_xy[1];
+    }
+}
+
+bool RawImageSource::getSceneLinearState(double white_xy[2], double camera_white[3], double transform[9]) const
+{
+    if (!sceneLinearDone_) {
+        return false;
+    }
+    for (int i = 0; i < 2; ++i) white_xy[i] = sceneLinearWhite_[i];
+    for (int i = 0; i < 3; ++i) camera_white[i] = sceneLinearCameraWhite_[i];
+    for (int i = 0; i < 9; ++i) transform[i] = sceneLinearTransform_[i];
+    return true;
+}
+
+bool RawImageSource::convertSceneLinearDng(Imagefloat* image, const ColorManagementParams &cmp)
+{
+    sceneLinearDone_ = false;
+    DCPProfileApplyState as;
+    DCPProfile* dcp = getDCP(cmp, as);
+    double white[2];
+    if (sceneLinearTargetValid_) {
+        white[0] = sceneLinearTarget_[0];
+        white[1] = sceneLinearTarget_[1];
+    } else if (!getAsShotWhiteXy(cmp, white)) {
+        return false;
+    }
+    double m[9];
+    DCPProfile::CameraCalibration calStorage;
+    const DCPProfile::CameraCalibration* cal = sceneLinearCalibration(calStorage);
+    if (!dcp || !dcp->cameraToWorkingMatrix({white[0], white[1]}, cmp.workingProfile, 0, m, cal)) {
+        return false;
+    }
+    // cameraToWorkingMatrix 期望已按相机中性点 CW 平衡的输入（cam/CW）；乘 min(CW) 使最不敏感
+    // 通道的饱和点落在 1（等价 pomraw 的 headroom 除法），整体保持线性、不裁剪。
+    const std::array<double, 3> cw = dcp->cameraNeutralForWhite({white[0], white[1]}, 0, cal);
+    const double cwMin = std::min({cw[0], cw[1], cw[2]});
+    if (!(cwMin > 0.0)) {
+        return false;
+    }
+    double t[9];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            t[i * 3 + j] = m[i * 3 + j] * cwMin / cw[j];
+        }
+    }
+    const float t00 = t[0], t01 = t[1], t02 = t[2], t10 = t[3], t11 = t[4], t12 = t[5],
+                t20 = t[6], t21 = t[7], t22 = t[8];
+    const int H = image->getHeight(), W = image->getWidth();
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic, 16)
+#endif
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const float r = image->r(y, x), g = image->g(y, x), b = image->b(y, x);
+            image->r(y, x) = t00 * r + t01 * g + t02 * b;
+            image->g(y, x) = t10 * r + t11 * g + t12 * b;
+            image->b(y, x) = t20 * r + t21 * g + t22 * b;
+        }
+    }
+    for (int i = 0; i < 2; ++i) sceneLinearWhite_[i] = white[i];
+    for (int i = 0; i < 3; ++i) sceneLinearCameraWhite_[i] = cw[i];
+    for (int i = 0; i < 9; ++i) sceneLinearTransform_[i] = t[i];
+    sceneLinearDone_ = true;
+    return true;
+}
+
 void RawImageSource::convertColorSpace(Imagefloat* image, const ColorManagementParams &cmp, const ColorTemp &wb)
 {
     noiseModel.valid = false;
@@ -1579,6 +1691,20 @@ void RawImageSource::convertColorSpace(Imagefloat* image, const ColorManagementP
     noiseModel.cameraToWorking = {};
     noiseModel.workingProfile = cmp.workingProfile;
     noiseModel.colorReason = "conversion_not_completed";
+    if (sceneLinear_) {
+        // 场景线性管线失败时不回退到 legacy（语义不同），由 session open/render 显式报错。
+        sceneLinearFailed_ = !convertSceneLinearDng(image, cmp);
+        if (!sceneLinearFailed_) {
+            noiseModel.colorMatrixValid = true;
+            noiseModel.colorReason = "scene_linear_dng";
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    noiseModel.cameraToWorking[i][j] = sceneLinearTransform_[i * 3 + j];
+        } else {
+            noiseModel.colorReason = "scene_linear_dng_failed";
+        }
+        return;
+    }
     cmsHPROFILE in;
     DCPProfile *dcpProf;
 

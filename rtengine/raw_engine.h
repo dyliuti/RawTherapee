@@ -139,7 +139,9 @@ int RAWENGINE_API rte_raw_session_neutral_white(const rte_raw_session* session,
 // preview renders. Init must precede the call; RAW contents are identified
 // regardless of filename suffix. NULL options means FULL/default demosaic/no
 // lens override (demosaic/lens never affect the result but are validated for
-// parity with source open). as_shot_xy (2 doubles) is set only on success.
+// parity with source open). options->color_pipeline selects the same pipeline
+// as the session (SCENE_LINEAR_DNG applies its DCP choice and camera
+// calibration, ABI >= 10). as_shot_xy (2 doubles) is set only on success.
 // Returns 0 on success, -1 invalid arguments, -2 on load/no-profile/unsupported.
 // Require ABI >= 8.
 int RAWENGINE_API rte_raw_get_as_shot_white(const char* filename,
@@ -157,6 +159,14 @@ int RAWENGINE_API rte_raw_get_as_shot_white(const char* filename,
 int RAWENGINE_API rte_raw_session_render_at_white(rte_raw_session* session,
                                                   const double* target_xy,
                                                   rte_linear_rgb_view* view);
+
+// V10 color context of a source session at white_xy (CIE 1931; NULL = the white
+// the current plane was rendered at). Fails (-2) for legacy sessions without a DCP.
+// Pointers inside out are borrowed until the next call on this session or close.
+// Returns 0 on success, -1 invalid args/handle/size, -2 unavailable. ABI >= 10.
+int RAWENGINE_API rte_raw_session_get_color_context(rte_raw_session* session,
+                                                    const double* white_xy,
+                                                    rte_raw_color_context* out);
 
 // NULL + count=0 is the lossless no-edit path (no interleaved roundtrip).
 // Otherwise edited must contain exactly view.count finite floats in the same

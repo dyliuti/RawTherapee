@@ -25,6 +25,7 @@
 
 #include "array2D.h"
 #include "colortemp.h"
+#include "dcp.h"
 #include "dnggainmap.h"
 #include "iimage.h"
 #include "imagesource.h"
@@ -32,6 +33,11 @@
 #include "raw_noise_model.h"
 
 #define HR_SCALE 2
+
+namespace ppp_compat
+{
+struct SceneLinearLevels;
+}
 
 namespace rtengine
 {
@@ -237,6 +243,32 @@ public:
     // 工作在 ProPhoto、保留 out-of-gamut(setUnlessOOG),不施加 DCP tone/baseline(自研 tone 负责)。
     // 无 DCP / 无 LookTable 时返回 false(不改)。
     bool applyDcpLookTable(const procparams::ColorManagementParams &cmp, Imagefloat *img, int width, int height);
+
+    // 场景线性 DNG 管线（RAWParams::sceneLinearDng）。目标白点：nullptr = as-shot。
+    // convertColorSpace 以该白点构建 DNG 前向矩阵 T = M(xy)·diag(min(CW)/CW)，CW 为
+    // ColorMatrix(xy)·XYZ(xy) 的 max 归一相机中性点；即平面 = cameraToProPhoto·cam / 2^H，
+    // H = log2(1/min(CW))（与 pomraw 的 CameraToRIMM 平面同一约定，未裁剪）。
+    void setSceneLinearTargetWhite(const double* target_xy);
+    // 最近一次场景线性转换实际使用的白点、相机中性点与矩阵。未做过转换时返回 false。
+    bool getSceneLinearState(double white_xy[2], double camera_white[3], double transform[9]) const;
+    bool sceneLinearFailed() const { return sceneLinearFailed_; }
+    // ppp 机型规则解析出的电平/BaselineExposure（未识别机型或非 LibRaw 解码时为空）。
+    const ppp_compat::SceneLinearLevels* sceneLinearLevels() const;
+    // 场景线性管线下机型规则给出的 CameraCalibration；无则返回 nullptr（storage 为输出存储）。
+    const DCPProfile::CameraCalibration* sceneLinearCalibration(DCPProfile::CameraCalibration& storage) const;
+    // 无 getImage 的元数据查询（rte_raw_get_as_shot_white）显式进入场景线性模式，使相机校准生效。
+    void setSceneLinearMode(bool on) { sceneLinear_ = on; }
+private:
+    bool sceneLinear_ = false;
+    bool sceneLinearTargetValid_ = false;
+    double sceneLinearTarget_[2] = {0, 0};
+    bool sceneLinearDone_ = false;
+    bool sceneLinearFailed_ = false;
+    double sceneLinearWhite_[2] = {0, 0};
+    double sceneLinearCameraWhite_[3] = {1, 1, 1};
+    double sceneLinearTransform_[9] = {};
+    bool convertSceneLinearDng(Imagefloat* image, const procparams::ColorManagementParams &cmp);
+public:
 private:
     // Long-tail fallback when no DCP resolves: use the camera built-in matrix.
     bool fallbackCamToWorking(const Glib::ustring &working_space, double out9[9]);
