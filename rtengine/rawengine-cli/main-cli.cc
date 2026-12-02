@@ -438,6 +438,8 @@ static bool parse_scale(const char* s, rte_scale_mode& out) {
     std::string v(s ? s : "");
     for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (v == "full" || v == "origin" || v == "0") { out = RTE_SCALE_FULL; return true; }
+    if (v == "8k")  { out = RTE_SCALE_8K;  return true; }
+    if (v == "6k")  { out = RTE_SCALE_6K;  return true; }
     if (v == "4k")  { out = RTE_SCALE_4K;  return true; }
     if (v == "3k")  { out = RTE_SCALE_3K;  return true; }
     if (v == "2k")  { out = RTE_SCALE_2K;  return true; }
@@ -485,6 +487,8 @@ int main(int argc, char** argv) {
 
     std::cout << now_ts() << " [Init] scale = "
               << (g_scale_mode == RTE_SCALE_FULL ? "full" :
+                  g_scale_mode == RTE_SCALE_8K  ? "8k"  :
+                  g_scale_mode == RTE_SCALE_6K  ? "6k"  :
                   g_scale_mode == RTE_SCALE_4K  ? "4k"  :
                   g_scale_mode == RTE_SCALE_3K  ? "3k"  : "2k") << "\n";
 

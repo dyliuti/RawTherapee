@@ -3882,7 +3882,9 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
         currentParams.resize.enabled = true;
         currentParams.resize.allowUpscaling = false;
         currentParams.resize.scale = 1.0;
-        const int edge = (scale == RTE_SCALE_4K) ? 4000 :
+        const int edge = (scale == RTE_SCALE_8K) ? 8000 :
+                         (scale == RTE_SCALE_6K) ? 6000 :
+                         (scale == RTE_SCALE_4K) ? 4000 :
                          (scale == RTE_SCALE_3K) ? 3000 : 2000;
         currentParams.resize.height = edge;
         currentParams.resize.width = edge;
@@ -4031,7 +4033,7 @@ int RAWENGINE_API rte_decode(const char* filename, const rte_decode_options* opt
         // force_raw：内容是 RAW 但扩展名被误写（如 .tiff）时强制按 RAW 解码。老调用方传 0 = 按扩展名。
         force_raw = options->force_raw;
         // 非法档位回退 FULL，容错调用方传错值
-        if (scale != RTE_SCALE_FULL && scale != RTE_SCALE_4K
+        if (scale != RTE_SCALE_FULL && scale != RTE_SCALE_8K && scale != RTE_SCALE_6K && scale != RTE_SCALE_4K
             && scale != RTE_SCALE_3K && scale != RTE_SCALE_2K) {
             scale = RTE_SCALE_FULL;
         }
@@ -4066,7 +4068,7 @@ static int rawengine_validate_source_options(const rte_decode_options* options)
 {
     if (!options) return 0;
     if (options->struct_size < static_cast<int>(sizeof(*options))) return -1;
-    if (options->scale != RTE_SCALE_FULL && options->scale != RTE_SCALE_4K
+    if (options->scale != RTE_SCALE_FULL && options->scale != RTE_SCALE_8K && options->scale != RTE_SCALE_6K && options->scale != RTE_SCALE_4K
         && options->scale != RTE_SCALE_3K && options->scale != RTE_SCALE_2K) return -2;
     if (options->demosaic < RTE_DEMOSAIC_DEFAULT || options->demosaic > RTE_DEMOSAIC_NONE
         || (options->force_raw != 0 && options->force_raw != 1)

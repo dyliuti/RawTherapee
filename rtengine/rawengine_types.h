@@ -37,7 +37,9 @@
 // session to have been opened with demosaic retention. Prior layouts unchanged.
 // V10 adds rte_decode_options.color_pipeline (former reserved[0]) with the
 // scene-linear DNG source plane, and rte_raw_session_get_color_context.
-#define RTE_RAW_SESSION_API_VERSION 10
+// V11 adds RTE_SCALE_6K / RTE_SCALE_8K (long edge <= 6000 / 8000) for capped
+// full-size sessions; prior layouts unchanged.
+#define RTE_RAW_SESSION_API_VERSION 11
 #define RTE_REFERENCE_NOISE_MODEL_VERSION 1
 
 // ===== 解码输出尺寸档位 =====
@@ -48,6 +50,8 @@ typedef enum rte_scale_mode {
     RTE_SCALE_4K   = 1,   // 长边 <= 4000
     RTE_SCALE_3K   = 2,   // 长边 <= 3000
     RTE_SCALE_2K   = 3,   // 长边 <= 2000
+    RTE_SCALE_6K   = 4,   // 长边 <= 6000（Session ABI >= 11；全尺寸会话封顶）
+    RTE_SCALE_8K   = 5,   // 长边 <= 8000（Session ABI >= 11；全尺寸会话封顶）
 } rte_scale_mode;
 
 // ===== 镜头校正 =====
