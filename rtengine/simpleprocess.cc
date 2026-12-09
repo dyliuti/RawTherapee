@@ -154,17 +154,13 @@ public:
                 // Keep the full canvas until geometry runs at finish. Cropping
                 // before distortion/rotation would change its coordinate frame.
                 auto& params = job->pparams;
-                const auto crop = params.crop;
+                // 方案A：crop（含 EXIF 兜底裁切提升的普通 crop）在
+                // stage_early_resize 的几何里应用——按 native 坐标先裁、再按
+                // FitBox 缩放（appliesTo 默认 "Cropped area"），与通用 fast
+                // 导出路径（fast_pipeline）同一套几何。保留平面即裁切后的
+                // 画面，finish 不再重复裁切。
                 int outw, outh;
-                // The retained canvas is the full image scaled; a crop (including
-                // the EXIF fallback crop promoted to a regular crop) is mapped
-                // onto it afterwards. Compute the scale against the full canvas
-                // so resize.appliesTo == "Cropped area" cannot change the scale
-                // reference and shrink/expand the retained canvas.
-                const bool crop_enabled = params.crop.enabled;
-                params.crop.enabled = false;
                 const double scale = ipf_p->resizeScale(&params, fw, fh, outw, outh);
-                params.crop.enabled = crop_enabled;
                 // Until scaled geometry is validated, reject it explicitly.
                 // needsTransform also covers metadata/LCP/lensfun and spatial
                 // effects, not just manual rotation/distortion. EXIF/coarse
@@ -175,34 +171,48 @@ public:
                     errorCode = -2;
                     return false;
                 }
-                source_preview::Crop scaled{};
-                const int canvasW = int(std::lround(fw * scale));
-                const int canvasH = int(std::lround(fh * scale));
-                if (canvasW < 1 || canvasH < 1) {
-                    errorCode = -2;
-                    return false;
-                }
-                if (crop.enabled && !source_preview::scaled_crop(fw, fh,
-                        {crop.x, crop.y, crop.w, crop.h}, scale, canvasW, canvasH, scaled)) {
-                    errorCode = -2;
-                    return false;
-                }
                 stage_to_working_space();
-                params.crop.enabled = false;
-                params.resize.dataspec = 0;
-                params.resize.scale = scale;
                 stage_early_resize();
-                // early resize resets crop/resize and scales spatial tools.
-                // Restore ONLY the scaled crop, never native resize state.
-                params.crop = crop;
-                if (crop.enabled) {
-                    params.crop.x = scaled.x;
-                    params.crop.y = scaled.y;
-                    params.crop.w = scaled.w;
-                    params.crop.h = scaled.h;
-                }
+                // early resize 已把裁切/缩放落在保留平面上（adjust_procparams
+                // 随即关掉 crop/resize），finish 不再重复裁切/缩放。
             } else {
                 stage_to_working_space();
+                // 方案A：FULL 的保留平面直接按 native 坐标裁切（含 EXIF 兜底
+                // 裁切），与预览/通用路径同一画面；finish 从保留平面出图。
+                procparams::ProcParams& params = job->pparams;
+                if (params.crop.enabled) {
+                    const procparams::CropParams& crop = params.crop;
+                    if (crop.w <= 0 || crop.h <= 0 || crop.x < 0 || crop.y < 0
+                        || crop.x + crop.w > fw || crop.y + crop.h > fh) {
+                        errorCode = -2;
+                        return false;
+                    }
+                    std::unique_ptr<Imagefloat> cropped(new Imagefloat(crop.w, crop.h));
+                    for (int y = 0; y < crop.h; ++y) {
+                        for (int x = 0; x < crop.w; ++x) {
+                            cropped->r(y, x) = baseImg->r(y + crop.y, x + crop.x);
+                            cropped->g(y, x) = baseImg->g(y + crop.y, x + crop.x);
+                            cropped->b(y, x) = baseImg->b(y + crop.y, x + crop.x);
+                        }
+                    }
+                    delete baseImg;
+                    baseImg = cropped.release();
+                    // render-at-white 与保留平面同几何：整幅渲染后仅裁切、不缩放。
+                    reWhiteResize.active = true;
+                    reWhiteResize.fullW = fw;
+                    reWhiteResize.fullH = fh;
+                    reWhiteResize.scaleFactor = 1.0;
+                    reWhiteResize.cropEnabled = true;
+                    reWhiteResize.cropX = crop.x;
+                    reWhiteResize.cropY = crop.y;
+                    reWhiteResize.cropW = crop.w;
+                    reWhiteResize.cropH = crop.h;
+                    reWhiteResize.doResize = false;
+                    fw = crop.w;
+                    fh = crop.h;
+                    // 保留平面已裁切，finish 不得再裁。
+                    params.crop.enabled = false;
+                }
             }
         } else if (preview) {
             // Exact legacy fast_pipeline order, including its adjusted params

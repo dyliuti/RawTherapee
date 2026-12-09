@@ -177,6 +177,9 @@ struct rte_raw_session {
     InitialImageOwner initial;
     bool crop_enabled = false;
     bool fallback_crop = false;
+    // 方案A：crop 来自 EXIF 兜底裁切的提升（native 决策块），finish 据此报告
+    // fallback_crop_applied，与 rte_decode 路径语义一致。
+    bool crop_from_fallback = false;
     int crop_x = 0, crop_y = 0, crop_w = 0, crop_h = 0;
     int sensor_w = 0, sensor_h = 0, orientation = 1;
     rte_raw_session_stage stage = RTE_RAW_SESSION_STAGE_POST_TRANSFORM;
@@ -3998,12 +4001,12 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
         return -2;
     }
     if (session) {
-        // EXIF 兜底裁切（索尼 AspectFrame / DefaultCrop / ActiveArea 等）：
-        //  - FULL：沿用 finish 期的 margin-trim（final_fallback_fractional_crop）；
-        //  - 场景线性预览：原先直接拒绝（source_preview::supported 要求 !fallbackCrop），
-        //    整张 RAW 因此退到内嵌预览图。这里把它提升为普通 crop，交给
-        //    prepare_session 的 source_preview::scaled_crop 在缩放画布上应用。
-        if (!currentParams.crop.enabled) {
+        // EXIF 兜底裁切（索尼 AspectFrame / DefaultCrop / ActiveArea 等）已在上方
+        // native 分辨率统一决策（方案A）：命中即提升为普通 crop，FULL 与预览都在
+        // 管线内按比例应用（prepare_session 裁保留平面 / finish 出图）。
+        // 这里只保留 legacy V1 会话 finish 期 margin-trim 的兜底记录（决策未提升、
+        // crop 仍关闭时）；source 会话不走 margin-trim，裁/不裁与 rte_decode 一致。
+        if (!currentParams.crop.enabled && session->stage != RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE) {
             const auto fname = ii->getMetaData()->getFileName();
             const CropBox cb = read_crop_from_exif(fname);
             session->fallback_crop = cb.ok;
@@ -4012,30 +4015,10 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
                 session->crop_w = cb.w; session->crop_h = cb.h;
                 get_sensor_full_wh_robust(fname, ii, session->sensor_w, session->sensor_h);
                 session->orientation = read_exif_orientation(fname);
-                // 方案A：fallback crop 决策与 scale 无关——session（FULL/预览）都把它
-                // 提升为普通 crop，在管线内按比例应用；FULL 由 finish 的 crop 流程裁。
-                if (session->stage == RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE) {
-                    // sensor 坐标 → display 坐标，与 FULL 的兜底裁切同一套映射。
-                    int dx = 0, dy = 0, dw = 0, dh = 0, dispW = 0, dispH = 0;
-                    if (session->sensor_w > 0 && session->sensor_h > 0) {
-                        map_sensor_to_display_roi(session->orientation,
-                                                  session->sensor_w, session->sensor_h,
-                                                  cb.x, cb.y, cb.w, cb.h,
-                                                  dx, dy, dw, dh, dispW, dispH);
-                    }
-                    if (dw <= 0 || dh <= 0) return -2;
-                    currentParams.crop.enabled = true;
-                    currentParams.crop.fixratio = false;
-                    currentParams.crop.x = dx;
-                    currentParams.crop.y = dy;
-                    currentParams.crop.w = dw;
-                    currentParams.crop.h = dh;
-                    // 裁切已在管线内执行，finish 不再重复兜底裁切。
-                    session->fallback_crop = false;
-                }
             }
         }
         session->crop_enabled = currentParams.crop.enabled;
+        session->crop_from_fallback = fallback_decision;
     }
     job = rtengine::ProcessingJob::create(ii, currentParams, fast_export);
     if (!job) {
@@ -4629,9 +4612,12 @@ extern "C" int RAWENGINE_API rte_raw_session_get_reference_noise_model(
         if (!session || !rawengine_sessions().count(session)) return -1;
         const auto m = rtengine::getWorkingImageSessionNoiseModel(session->working.get());
         const auto g = rtengine::getWorkingImageSessionGeometry(session->working.get());
-        const bool resized = !std::isfinite(g.resolutionScale) || g.resolutionScale != 1 ||
-            g.nativeWidth != g.retainedWidth || g.nativeHeight != g.retainedHeight ||
-            g.nativeWidth <= 0 || g.nativeHeight <= 0;
+        // 方案A：保留平面可能被裁切（EXIF 兜底裁切）——裁切不重采样，逐像素噪声
+        // 仍是 native 分辨率的。仅当发生真实重采样（scale != 1 或放大）时才视为
+        // resized，否则裁切后的 FULL 会话会误判 reference 不可用。
+        const bool resized = !std::isfinite(g.resolutionScale) || g.resolutionScale != 1
+            || g.retainedWidth > g.nativeWidth || g.retainedHeight > g.nativeHeight
+            || g.nativeWidth <= 0 || g.nativeHeight <= 0;
         const auto r = rtengine::raw_noise::referenceWorkingNoise(m, resized);
         rte_reference_noise_model info{};
         info.struct_size = size;
@@ -4833,7 +4819,7 @@ extern "C" int RAWENGINE_API rte_raw_session_finish(rte_raw_session* session,
             out->native_height = g.nativeHeight > 0 ? g.nativeHeight : height;
         }
         out->crop_applied = (session->crop_enabled || fallback_applied) ? 1 : 0;
-        out->fallback_crop_applied = fallback_applied ? 1 : 0;
+        out->fallback_crop_applied = (fallback_applied || session->crop_from_fallback) ? 1 : 0;
         // 方案A：session 的 crop 在管线内应用，输出帧即裁切后的帧——crop 原点为 0；
         // legacy margin-trim（fallback_applied）的偏移是它在输出帧中的实际坐标。
         out->crop_x = fallback_applied ? fallback_x : 0;
