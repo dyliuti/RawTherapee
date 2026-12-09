@@ -869,12 +869,29 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
         }
     }
 
+    // libraw 把 EXIF Orientation 规范化成 dcraw 的 flip：
+    //   1->0  2->1  3->3  4->2  5->4  6->6  7->7  8->5
+    // 其中 1/2/4/5/7 带镜像，仅设置 rotate_deg 会丢失镜像/旋转。
     if (flip == 5) {
         this->rotate_deg = 270;
     } else if (flip == 3) {
         this->rotate_deg = 180;
     } else if (flip == 6) {
         this->rotate_deg = 90;
+    } else if (flip == 4) {
+        // EXIF 5 = transpose：旋转 90° + 水平翻转
+        this->rotate_deg = 90;
+        this->exif_hflip = true;
+    } else if (flip == 7) {
+        // EXIF 7 = transverse：旋转 90° + 垂直翻转
+        this->rotate_deg = 90;
+        this->exif_vflip = true;
+    } else if (flip == 1) {
+        // EXIF 2 = 水平翻转
+        this->exif_hflip = true;
+    } else if (flip == 2) {
+        // EXIF 4 = 垂直翻转
+        this->exif_vflip = true;
     } else if (flip % 90 == 0 && flip < 360) {
         this->rotate_deg = flip;
     } else {

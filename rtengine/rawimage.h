@@ -79,6 +79,10 @@ protected:
 
     Glib::ustring filename; // complete filename
     int rotate_deg; // 0,90,180,270 degree of rotation: info taken by dcraw from exif
+    // EXIF orientation 2/4/5/7 包含镜像。dcraw 的 flip 值把旋转和镜像编码在一起，
+    // 仅靠 rotate_deg 会丢失镜像；这里单独保存，由 defTransform 合并到 TR_HFLIP/TR_VFLIP。
+    bool exif_hflip = false;
+    bool exif_vflip = false;
     char* profile_data; // Embedded ICC color profile
     float* allocation; // pointer to allocated memory
     int maximum_c4[4];
@@ -188,6 +192,14 @@ public:
     int get_rotateDegree() const
     {
         return rotate_deg;
+    }
+    bool get_exifHFlip() const
+    {
+        return exif_hflip;
+    }
+    bool get_exifVFlip() const
+    {
+        return exif_vflip;
     }
     const std::string get_maker() const
     {

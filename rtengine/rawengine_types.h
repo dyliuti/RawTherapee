@@ -198,6 +198,19 @@ typedef struct rte_image_buffer {
     int   size;    // 字节数 = width * height * 4
     int   width;
     int   height;
+    // native 帧尺寸：EXIF 方向旋转/翻转后、任何裁切与预览缩放之前的传感器全帧。
+    int   native_width;
+    int   native_height;
+    // FULL 分辨率下的最终输出尺寸（规则 crop / EXIF fallback crop 之后、预览缩放之前）。
+    // 无 crop 时等于 native_*；有 crop 时比例与 native_* 不同。
+    int   original_width;
+    int   original_height;
+    // 1 = 规则 crop 或 fallback crop 改变了输出范围；fallback_crop_applied=1 表示具体走了
+    // legacy fallback crop。crop_x/crop_y 是裁切区域左上角在**本次输出帧**中的坐标。
+    int   crop_applied;
+    int   fallback_crop_applied;
+    int   crop_x;
+    int   crop_y;
 } rte_image_buffer;
 
 // Additive ABI: does not reuse any reserved fields in existing options.
@@ -309,7 +322,9 @@ typedef struct rte_raw_session_dimensions {
     uint32_t native_height;
     uint32_t retained_width;
     uint32_t retained_height;
-    uint32_t reserved;
+    // 方案A：FULL 分辨率下 crop 后的最终输出（scale 无关）。无 crop 时等于 native。
+    uint32_t original_width;
+    uint32_t original_height;
     double resolution_scale;
 } rte_raw_session_dimensions;
 

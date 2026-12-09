@@ -181,6 +181,10 @@ struct rte_raw_session {
     int sensor_w = 0, sensor_h = 0, orientation = 1;
     rte_raw_session_stage stage = RTE_RAW_SESSION_STAGE_POST_TRANSFORM;
     int color_pipeline = RTE_COLOR_PIPELINE_LEGACY;
+    // 方案A：FULL 分辨率下 crop 后的最终输出尺寸（scale 无关），finish 据此直接填充输出。
+    int original_width = 0, original_height = 0;
+    // open 时缓存的 native 尺寸（会话路径的 decode_impl 出参）。
+    int native_cache_w = 0, native_cache_h = 0;
     // 最近一次 get_color_context 的借用存储。
     rtengine::SessionColorContext color_context;
 };
@@ -899,8 +903,12 @@ bool final_fallback_fractional_crop(int outW,int outH,
                                            int sx,int sy,int sw,int sh,
                                            int orientation,
                                            void** buffer,int* length,int* width,int* height,
-                                           int max_delta_px /*= 64*/)
+                                           int max_delta_px /*= 64*/,
+                                           int* out_dx /*= nullptr*/,
+                                           int* out_dy /*= nullptr*/)
 {
+    if (out_dx) *out_dx = 0;
+    if (out_dy) *out_dy = 0;
     if (outW <= 0 || outH <= 0 || sensorFullW <= 0 || sensorFullH <= 0)
         return false;
 
@@ -958,6 +966,8 @@ bool final_fallback_fractional_crop(int outW,int outH,
     *width  = dw;
     *height = dh;
     *length = dstStride * dh;
+    if (out_dx) *out_dx = dx;
+    if (out_dy) *out_dy = dy;
 
     std::fprintf(stderr,
         "[EXIF-Crop][fallback-margin] -> %dx%d at (%d,%d)  (raw out %dx%d, dispFull %dx%d, trimR %d, trimB %d)\n",
@@ -3731,20 +3741,24 @@ static int rawengine_to_rgba(rtengine::IImagefloat* image, void** buffer,
     return 0;
 }
 
-static void rawengine_fallback_crop(rtengine::InitialImage* ii, bool crop_enabled,
-                                    void** buffer, int* length, int* width, int* height)
+static bool rawengine_fallback_crop(rtengine::InitialImage* ii, bool crop_enabled,
+                                    void** buffer, int* length, int* width, int* height,
+                                    int* crop_x = nullptr, int* crop_y = nullptr)
 {
-    if (crop_enabled) return;
+    if (crop_x) *crop_x = 0;
+    if (crop_y) *crop_y = 0;
+    if (crop_enabled) return false;
     const auto fname = ii->getMetaData()->getFileName();
     rawperf::Timer t(fname.raw(), "fallback_crop");
     CropBox cb = read_crop_from_exif(fname);
     if (cb.ok) {
         int fullW = 0, fullH = 0;
         get_sensor_full_wh_robust(fname, ii, fullW, fullH);
-        final_fallback_fractional_crop(*width, *height, fullW, fullH,
-                                      cb.x, cb.y, cb.w, cb.h, read_exif_orientation(fname),
-                                      buffer, length, width, height, 96);
+        return final_fallback_fractional_crop(*width, *height, fullW, fullH,
+                                             cb.x, cb.y, cb.w, cb.h, read_exif_orientation(fname),
+                                             buffer, length, width, height, 96, crop_x, crop_y);
     }
+    return false;
 }
 
 // 场景线性 DNG source 平面：只保留与色彩无关的规则结果（裁切/边框/去马赛克/镜头/预处理），
@@ -3793,6 +3807,10 @@ static void apply_scene_linear_params(const DecodeCtx& c, rtengine::procparams::
 static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
                                  const rte_lens_options* lens_params, int demosaic, int force_raw,
                                  void** buffer, int* length, int* width, int* height,
+                                 int* native_width = nullptr, int* native_height = nullptr,
+                                 int* crop_applied = nullptr, int* crop_x = nullptr, int* crop_y = nullptr,
+                                 int* fallback_crop_applied = nullptr,
+                                 int* original_width = nullptr, int* original_height = nullptr,
                                  rte_raw_session* session = nullptr)
 {
 
@@ -3877,6 +3895,90 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
     // 预览可按需选快速算法(如 RCD)压 process 耗时；仅作用于 Bayer，X-Trans 走 xtranssensor.method 不受影响。
     apply_demosaic_override(currentParams, demosaic, perf_file);
 
+    // 解码时顺手返回 native 帧尺寸（方向旋转/翻转后、fallback 裁切与预览缩放前），
+    // 调用方无需为“原始尺寸”再读一次文件做 metadata 查询。
+    if (native_width) *native_width = 0;
+    if (native_height) *native_height = 0;
+    if ((native_width || native_height) && ii && ii->getImageSource()) {
+        auto* src = ii->getImageSource();
+        const int tr = rtengine::getCoarseBitMask(currentParams.coarse);
+        if (auto* raw = dynamic_cast<rtengine::RawImageSource*>(src)) {
+            // Same border selection as ImageProcessor::stage_init().
+            int border = 0;
+            if (src->getSensorType() == rtengine::ST_BAYER) {
+                border = currentParams.raw.bayersensor.border;
+                if (currentParams.raw.bayersensor.method == RAWParams::BayerSensor::getMethodString(
+                        RAWParams::BayerSensor::Method::PIXELSHIFT)) {
+                    border = std::max(border, 2);
+                }
+            } else if (src->getSensorType() == rtengine::ST_FUJI_XTRANS) {
+                border = currentParams.raw.xtranssensor.border;
+            }
+            raw->setBorder(border);
+        }
+        int nw = 0, nh = 0;
+        src->getFullSize(nw, nh, tr);
+        if (native_width) *native_width = nw;
+        if (native_height) *native_height = nh;
+    }
+    if (crop_applied) *crop_applied = currentParams.crop.enabled ? 1 : 0;
+    if (crop_x) *crop_x = currentParams.crop.enabled ? currentParams.crop.x : 0;
+    if (crop_y) *crop_y = currentParams.crop.enabled ? currentParams.crop.y : 0;
+    if (fallback_crop_applied) *fallback_crop_applied = 0;
+    // 方案A：fallback crop 决策与 scale 无关——统一在 native 分辨率上决策一次，
+    // 提升为普通 crop 后交给管线按比例应用（FULL 在 stage_finish 裁；预览先缩后裁）。
+    // 所有 scale 下画面比例一致，original_*（crop 后的 FULL 尺寸）跨 scale 稳定。
+    bool fallback_decision = false;
+    if (!currentParams.crop.enabled && ii && ii->getImageSource()) {
+        const auto fname = ii->getMetaData()->getFileName();
+        const CropBox cb = read_crop_from_exif(fname);
+        if (cb.ok) {
+            int sensorW = 0, sensorH = 0;
+            get_sensor_full_wh_robust(fname, ii, sensorW, sensorH);
+            int dx = 0, dy = 0, dw = 0, dh = 0, dispW = 0, dispH = 0;
+            if (sensorW > 0 && sensorH > 0) {
+                map_sensor_to_display_roi(read_exif_orientation(fname), sensorW, sensorH,
+                                          cb.x, cb.y, cb.w, cb.h, dx, dy, dw, dh, dispW, dispH);
+            }
+            if (dw > 0 && dh > 0 && native_width && native_height
+                && *native_width > 0 && *native_height > 0) {
+                // 与 FULL margin-trim 同一套判定（max_delta_px=96 启发式），但在 native
+                // 尺寸上评估：FULL 与预览得到一致的裁/不裁结论。
+                const int dW = std::abs(*native_width - dw);
+                const int dH = std::abs(*native_height - dh);
+                if (dW > 0 || dH > 0) {
+                    if (!(dW > 96 && dH > 96)) {
+                        currentParams.crop.enabled = true;
+                        currentParams.crop.fixratio = false;
+                        currentParams.crop.x = dx;
+                        currentParams.crop.y = dy;
+                        currentParams.crop.w = dw;
+                        currentParams.crop.h = dh;
+                        fallback_decision = true;
+                        if (crop_applied) *crop_applied = 1;
+                        if (fallback_crop_applied) *fallback_crop_applied = 1;
+                        if (crop_x) *crop_x = dx;
+                        if (crop_y) *crop_y = dy;
+                    }
+                }
+            }
+        }
+    }
+
+    // original = FULL 分辨率下 crop 后的输出尺寸：无 crop = native；有 crop = crop 矩形。
+    // 必须在 fallback 决策之后计算（决策会启用 crop）。
+    if (original_width) *original_width = 0;
+    if (original_height) *original_height = 0;
+    if (native_width && native_height && *native_width > 0 && *native_height > 0) {
+        if (currentParams.crop.enabled) {
+            if (original_width) *original_width = currentParams.crop.w;
+            if (original_height) *original_height = currentParams.crop.h;
+        } else {
+            if (original_width) *original_width = *native_width;
+            if (original_height) *original_height = *native_height;
+        }
+    }
+
     // Preview sizing is applied AFTER rules/lens overrides.
     if (scale != RTE_SCALE_FULL) {
         currentParams.resize.enabled = true;
@@ -3910,9 +4012,10 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
                 session->crop_w = cb.w; session->crop_h = cb.h;
                 get_sensor_full_wh_robust(fname, ii, session->sensor_w, session->sensor_h);
                 session->orientation = read_exif_orientation(fname);
-                if (session->stage == RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE
-                    && scale != RTE_SCALE_FULL) {
-                    // sensor 坐标 → display 坐标，与 FULL 的 finish 兜底裁切同一套映射。
+                // 方案A：fallback crop 决策与 scale 无关——session（FULL/预览）都把它
+                // 提升为普通 crop，在管线内按比例应用；FULL 由 finish 的 crop 流程裁。
+                if (session->stage == RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE) {
+                    // sensor 坐标 → display 坐标，与 FULL 的兜底裁切同一套映射。
                     int dx = 0, dy = 0, dw = 0, dh = 0, dispW = 0, dispH = 0;
                     if (session->sensor_w > 0 && session->sensor_h > 0) {
                         map_sensor_to_display_roi(session->orientation,
@@ -3951,6 +4054,11 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
             : rtengine::createWorkingImageSession(job, errorCode, nullptr, true));
         if (!session->working || errorCode) return -2;
         session->initial = std::move(initialOwner);
+        // 方案A：记下 FULL 分辨率 crop 后的输出尺寸，finish 据此直接填充 original。
+        if (native_width && native_height && *native_width > 0 && *native_height > 0) {
+            session->original_width = original_width && *original_width > 0 ? *original_width : *native_width;
+            session->original_height = original_height && *original_height > 0 ? *original_height : *native_height;
+        }
         return 0;
     }
 
@@ -3981,9 +4089,40 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
     }
     rteMemCensus("decode_after_toRGBA");
 
-    // 结果兜底：与原逻辑一致
+    // 结果兜底：方案A下 fallback crop 已在管线内应用（见上方 native 决策），
+    // 这里不再做 margin-trim；但 FULL 规则 crop 需要在这里实际执行（预览由
+    // stage_finish 的 crop 流程处理）。
     if (!errorCode) {
-        rawengine_fallback_crop(ii, currentParams.crop.enabled, buffer, length, width, height);
+        if (fallback_decision) {
+            // native 决策的 fallback crop：FULL 输出直接按 crop 矩形裁。
+            if (scale == RTE_SCALE_FULL) {
+                int fb_x = 0, fb_y = 0;
+                const bool ok = final_fallback_fractional_crop(
+                    width ? *width : 0, height ? *height : 0,
+                    native_width ? *native_width : 0, native_height ? *native_height : 0,
+                    currentParams.crop.x, currentParams.crop.y,
+                    currentParams.crop.w, currentParams.crop.h,
+                    1 /*coords already display-oriented*/,
+                    buffer, length, width, height, 96, &fb_x, &fb_y);
+                if (ok && crop_x) *crop_x = fb_x;
+                if (ok && crop_y) *crop_y = fb_y;
+            } else {
+                // 预览：crop 矩形随画面缩放，按输出/native 比例换算坐标。
+                const double sx = (native_width && *native_width > 0 && width) ? double(*width) / double(*native_width) : 1.0;
+                const double sy = (native_height && *native_height > 0 && height) ? double(*height) / double(*native_height) : 1.0;
+                if (crop_x) *crop_x = int(std::lround(currentParams.crop.x * sx));
+                if (crop_y) *crop_y = int(std::lround(currentParams.crop.y * sy));
+            }
+        } else if (currentParams.crop.enabled && scale == RTE_SCALE_FULL) {
+            // legacy 规则 crop 的 margin-trim（仅 FULL，与旧行为一致）。
+            int fb_x = 0, fb_y = 0;
+            const bool applied = rawengine_fallback_crop(ii, currentParams.crop.enabled, buffer, length, width, height,
+                                                         &fb_x, &fb_y);
+            if (applied) {
+                if (crop_x) *crop_x = fb_x;
+                if (crop_y) *crop_y = fb_y;
+            }
+        }
     }
     if (errorCode) { 
         errors++; 
@@ -4063,20 +4202,40 @@ int RAWENGINE_API rte_decode(const char* filename, const rte_decode_options* opt
     int length = 0;
     int width = 0;
     int height = 0;
+    int native_width = 0;
+    int native_height = 0;
+    int crop_applied = 0;
+    int crop_x = 0;
+    int crop_y = 0;
+    int fallback_crop_applied = 0;
+    int original_width = 0;
+    int original_height = 0;
 
     rteMemCensus("rte_decode_begin");
     const int ret = rawengine_decode_impl(filename, scale, lens, demosaic, force_raw,
-                                          &buffer, &length, &width, &height);
+                                          &buffer, &length, &width, &height,
+                                          &native_width, &native_height,
+                                          &crop_applied, &crop_x, &crop_y,
+                                          &fallback_crop_applied,
+                                          &original_width, &original_height);
     rteMemCensus("rte_decode_afterImpl", width, height);
     if (ret == 0 && buffer) {
         out->data   = buffer;
         out->size   = length;
         out->width  = width;
         out->height = height;
+        out->native_width = native_width > 0 ? native_width : width;
+        out->native_height = native_height > 0 ? native_height : height;
+        // original 由 decode_impl 根据 crop 矩形给出（FULL 分辨率、crop 后、scale 无关）。
+        out->original_width = original_width > 0 ? original_width : out->native_width;
+        out->original_height = original_height > 0 ? original_height : out->native_height;
+        out->crop_applied = crop_applied ? 1 : 0;
+        out->fallback_crop_applied = fallback_crop_applied ? 1 : 0;
+        out->crop_x = crop_x;
+        out->crop_y = crop_y;
         buffer = nullptr;
         return 0;
     }
-    // 失败路径：保证不泄漏半成品缓冲
     return ret != 0 ? ret : -2;
     } catch (...) { return -2; }
 }
@@ -4144,7 +4303,30 @@ extern "C" int RAWENGINE_API rte_raw_source_get_metadata(const char* filename,
         ctx.externalDcp = &external_dcp_map();
 
         ProcParams params;
-        if (!apply_rules(ctx, params, true)) return -2;
+        if (!apply_rules(ctx, params, true)) {
+            // 尺寸查询只依赖解码几何（border/coarse）。命中规则若需要
+            // InitialImage（metadataSafe=false），metadata-only 模式无法执行；
+            // 退回解码器默认几何，而不是让整个尺寸查询 fail-closed —— 否则
+            // 调用方只能退到 EXIF 尺寸（如 9600x6376），与真实解码尺寸不一致。
+            std::fprintf(stderr, "[RawScene] metadata rules not metadata-safe, use decoder defaults path=%s\n", filename);
+            params = ProcParams{};
+            // 命中规则若需要 InitialImage，无法在 metadata-only 模式执行。尺寸只依赖
+            // 解码几何：按机型规则是否显式取消安全边来决定 border，避免 7M4 少 8px /
+            // Nikon 多 8px。机型列表与 build_rules() 中 border=0 的规则一一对应。
+            static const char* kNoSafetyBorderModels[] = {
+                "eos r6m2", "eos r6", "ilce-7m4", "eos 6d", "eos 6d mark ii",
+                "eos r5", "eos r8", "ilce-7m3", "eos rp", "ilce-7rm5", "z 7 2",
+            };
+            const std::string metadata_model = to_lowercase(ctx.model);
+            for (const char* model : kNoSafetyBorderModels) {
+                if (metadata_model == model) {
+                    params.raw.bayersensor.border = 0;
+                    params.raw.xtranssensor.border = 0;
+                    break;
+                }
+            }
+            params.icm.workingProfile = "ProPhoto"; // 尺寸查询不依赖色彩空间，满足下面的会话契约
+        }
         apply_lens_override(options ? options->lens : nullptr, params);
         apply_demosaic_override(params, options ? options->demosaic : 0, inputFile.raw());
         if (params.icm.workingProfile != "ProPhoto") return -2;
@@ -4199,7 +4381,11 @@ static int rawengine_session_open(const char* filename,
                                               options ? options->demosaic : 0,
                                               stage == RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE
                                                   ? 1 : (options ? options->force_raw : 0),
-                                              nullptr, nullptr, nullptr, nullptr, session.get());
+                                              nullptr, nullptr, nullptr, nullptr,
+                                              &session->native_cache_w, &session->native_cache_h,
+                                              nullptr, nullptr, nullptr, nullptr,
+                                              &session->original_width, &session->original_height,
+                                              session.get());
         if (ret) return ret;
         rawengine_sessions().insert(session.get());
         *out = session.release();
@@ -4239,6 +4425,11 @@ extern "C" int RAWENGINE_API rte_raw_session_get_dimensions(const rte_raw_sessio
         out->native_height = g.nativeHeight;
         out->retained_width = g.retainedWidth;
         out->retained_height = g.retainedHeight;
+        // 方案A：FULL 分辨率 crop 后的最终输出（scale 无关）；无 crop = native。
+        out->original_width = session->original_width > 0
+            ? uint32_t(session->original_width) : g.nativeWidth;
+        out->original_height = session->original_height > 0
+            ? uint32_t(session->original_height) : g.nativeHeight;
         out->resolution_scale = g.resolutionScale;
         return 0;
     } catch (...) { return -2; }
@@ -4625,15 +4816,31 @@ extern "C" int RAWENGINE_API rte_raw_session_finish(rte_raw_session* session,
         int length = 0;
         const int ret = rawengine_to_rgba(image.get(), &buffer, &length, &width, &height);
         if (ret) return ret;
+        bool fallback_applied = false;
+        int fallback_x = 0, fallback_y = 0;
         if (session->fallback_crop) {
-            final_fallback_fractional_crop(width, height, session->sensor_w, session->sensor_h,
+            fallback_applied = final_fallback_fractional_crop(width, height, session->sensor_w, session->sensor_h,
                 session->crop_x, session->crop_y, session->crop_w, session->crop_h,
-                session->orientation, &buffer, &length, &width, &height, 96);
+                session->orientation, &buffer, &length, &width, &height, 96, &fallback_x, &fallback_y);
         }
         out->data = buffer;
         out->size = length;
         out->width = width;
         out->height = height;
+        {
+            const auto g = rtengine::getWorkingImageSessionGeometry(session->working.get());
+            out->native_width = g.nativeWidth > 0 ? g.nativeWidth : width;
+            out->native_height = g.nativeHeight > 0 ? g.nativeHeight : height;
+        }
+        out->crop_applied = (session->crop_enabled || fallback_applied) ? 1 : 0;
+        out->fallback_crop_applied = fallback_applied ? 1 : 0;
+        // 方案A：session 的 crop 在管线内应用，输出帧即裁切后的帧——crop 原点为 0；
+        // legacy margin-trim（fallback_applied）的偏移是它在输出帧中的实际坐标。
+        out->crop_x = fallback_applied ? fallback_x : 0;
+        out->crop_y = fallback_applied ? fallback_y : 0;
+        // original = open 时记录的 FULL 分辨率 crop 后输出（scale 无关）。
+        out->original_width = session->original_width > 0 ? session->original_width : out->native_width;
+        out->original_height = session->original_height > 0 ? session->original_height : out->native_height;
         buffer = nullptr;
         return 0;
     } catch (...) { return -2; }

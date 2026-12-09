@@ -3624,11 +3624,14 @@ int RawImageSource::defTransform(const RawImage *ri, int tran)
         ret |= TR_R270;
     }
 
-    if (tran & TR_HFLIP) {
+    // EXIF orientation 2/4/5/7 的镜像不在 tran（用户 coarse 参数）里，
+    // 由 RawImage 从 libraw flip 解析后单独合并。用户 coarse 也带镜像时按 XOR
+    // 组合（两次水平/垂直翻转相互抵消），保证像素和宽高一致。
+    if (((tran & TR_HFLIP) != 0) != ri->get_exifHFlip()) {
         ret |= TR_HFLIP;
     }
 
-    if (tran & TR_VFLIP) {
+    if (((tran & TR_VFLIP) != 0) != ri->get_exifVFlip()) {
         ret |= TR_VFLIP;
     }
 
