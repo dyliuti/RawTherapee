@@ -49,10 +49,14 @@ int RAWENGINE_API rte_raw_session_open(const char* filename,
 // FULL no-edit decode parity is only expected with legacy NR off, not for all rules.
 // Noise evidence is queried separately in ABI V3, never implied by this view.
 // V4 previews reorder toWorking -> early resize -> retain -> baseops -> finish.
-// Preview retains the full scaled canvas; axis-aligned crop runs at finish.
-// Preview returns -2 (out cleared) for upscaling, unresolved EXIF fallback crop,
+// A crop (including the EXIF fallback crop promoted to a regular crop) is
+// applied to the retained plane itself: preview crops then FitBox-scales
+// (appliesTo "Cropped area"), FULL crops at native coordinates. The retained
+// linear view, finish output and render-at-white geometry are therefore the
+// cropped frame and share one aspect across all scales.
+// Preview returns -2 (out cleared) for upscaling,
 // or needsTransform geometry/spatial effects (including lens correction), framing,
-// locallab, or a crop that collapses/exceeds the scaled canvas. No fallback to V1.
+// locallab, or a crop that collapses/exceeds the canvas. No fallback to V1.
 // EXIF/coarse orientation is applied before retention and remains supported.
 // FULL and V1 retain their existing geometry/fallback behavior.
 // This reordered clean pipeline does NOT guarantee legacy scaled byte parity.
