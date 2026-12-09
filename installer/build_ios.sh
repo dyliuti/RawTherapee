@@ -116,7 +116,6 @@ build_slice() {
         -DRAWENGINE_STATIC=ON \
         "${omp_args[@]}" \
         -DWITH_JXL=OFF \
-        -DSVG_BACKEND=lunasvg \
         -DWITH_SYSTEM_LIBRAW=OFF
     "$CMAKE_BIN" --build "$build_dir" -j"$JOBS" --target rawengine
 

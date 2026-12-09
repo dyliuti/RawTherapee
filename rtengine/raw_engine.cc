@@ -3896,24 +3896,43 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
         return -2;
     }
     if (session) {
-        session->crop_enabled = currentParams.crop.enabled;
-        // Capture exactly once, before creating the processor. The native-pixel
-        // fallback cannot map a resized source canvas; do not silently skip it
-        // or apply it in the wrong coordinate frame. V1/FULL remain unchanged.
-        if (!session->crop_enabled) {
+        // EXIF 兜底裁切（索尼 AspectFrame / DefaultCrop / ActiveArea 等）：
+        //  - FULL：沿用 finish 期的 margin-trim（final_fallback_fractional_crop）；
+        //  - 场景线性预览：原先直接拒绝（source_preview::supported 要求 !fallbackCrop），
+        //    整张 RAW 因此退到内嵌预览图。这里把它提升为普通 crop，交给
+        //    prepare_session 的 source_preview::scaled_crop 在缩放画布上应用。
+        if (!currentParams.crop.enabled) {
             const auto fname = ii->getMetaData()->getFileName();
             const CropBox cb = read_crop_from_exif(fname);
             session->fallback_crop = cb.ok;
-            if (session->stage == RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE
-                && scale != RTE_SCALE_FULL
-                && !rtengine::source_preview::supported(1.0, false, cb.ok)) return -2;
             if (cb.ok) {
                 session->crop_x = cb.x; session->crop_y = cb.y;
                 session->crop_w = cb.w; session->crop_h = cb.h;
                 get_sensor_full_wh_robust(fname, ii, session->sensor_w, session->sensor_h);
                 session->orientation = read_exif_orientation(fname);
+                if (session->stage == RTE_RAW_SESSION_STAGE_PROPHOTO_SOURCE
+                    && scale != RTE_SCALE_FULL) {
+                    // sensor 坐标 → display 坐标，与 FULL 的 finish 兜底裁切同一套映射。
+                    int dx = 0, dy = 0, dw = 0, dh = 0, dispW = 0, dispH = 0;
+                    if (session->sensor_w > 0 && session->sensor_h > 0) {
+                        map_sensor_to_display_roi(session->orientation,
+                                                  session->sensor_w, session->sensor_h,
+                                                  cb.x, cb.y, cb.w, cb.h,
+                                                  dx, dy, dw, dh, dispW, dispH);
+                    }
+                    if (dw <= 0 || dh <= 0) return -2;
+                    currentParams.crop.enabled = true;
+                    currentParams.crop.fixratio = false;
+                    currentParams.crop.x = dx;
+                    currentParams.crop.y = dy;
+                    currentParams.crop.w = dw;
+                    currentParams.crop.h = dh;
+                    // 裁切已在管线内执行，finish 不再重复兜底裁切。
+                    session->fallback_crop = false;
+                }
             }
         }
+        session->crop_enabled = currentParams.crop.enabled;
     }
     job = rtengine::ProcessingJob::create(ii, currentParams, fast_export);
     if (!job) {

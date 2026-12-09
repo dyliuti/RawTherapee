@@ -174,7 +174,7 @@ else
 fi
 
 # ---------- 验证产物 ----------
-RAWENGINE_DYLIB="$BUILD_DIR/rtengine/therapee.dylib"
+RAWENGINE_DYLIB="$BUILD_DIR/rtengine/libtherapee.dylib"
 CLI_BIN="$BUILD_DIR/rtengine/rawengine-cli"
 
 if [[ ! -f "$RAWENGINE_DYLIB" ]]; then

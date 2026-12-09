@@ -166,7 +166,7 @@ else
 fi
 
 # ---------- 验证产物 ----------
-RAWENGINE_DYLIB="$BUILD_DIR/rtengine/therapee.dylib"
+RAWENGINE_DYLIB="$BUILD_DIR/rtengine/libtherapee.dylib"
 CLI_BIN="$BUILD_DIR/rtengine/rawengine-cli"
 
 if [[ ! -f "$RAWENGINE_DYLIB" ]]; then
@@ -224,7 +224,7 @@ collect_dylibs_recursive() {
     done || true
 }
 
-collect_dylibs_recursive "$BIN_DIR/therapee.dylib"
+collect_dylibs_recursive "$BIN_DIR/libtherapee.dylib"
 if [[ -f "$BIN_DIR/rawengine-cli" ]]; then
     collect_dylibs_recursive "$BIN_DIR/rawengine-cli"
 fi

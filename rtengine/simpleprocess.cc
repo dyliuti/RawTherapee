@@ -156,7 +156,15 @@ public:
                 auto& params = job->pparams;
                 const auto crop = params.crop;
                 int outw, outh;
+                // The retained canvas is the full image scaled; a crop (including
+                // the EXIF fallback crop promoted to a regular crop) is mapped
+                // onto it afterwards. Compute the scale against the full canvas
+                // so resize.appliesTo == "Cropped area" cannot change the scale
+                // reference and shrink/expand the retained canvas.
+                const bool crop_enabled = params.crop.enabled;
+                params.crop.enabled = false;
                 const double scale = ipf_p->resizeScale(&params, fw, fh, outw, outh);
+                params.crop.enabled = crop_enabled;
                 // Until scaled geometry is validated, reject it explicitly.
                 // needsTransform also covers metadata/LCP/lensfun and spatial
                 // effects, not just manual rotation/distortion. EXIF/coarse
