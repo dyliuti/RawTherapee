@@ -205,6 +205,13 @@ enum class BlurType {
 
     bool needsTransform(int oW, int oH, int rawRotationDeg, const FramesMetaData *metadata) const;
     bool needsPCVignetting() const;
+    // source session 预览模式专用：镜头校正（畸变/lensfun/色差/暗角）允许在缩放画布上跑；
+    // 旋转/透视/缩放/渐变/LCP/元数据等复杂几何仍需拒绝。
+    bool needsComplexGeometry() const
+    {
+        return needsRotation() || needsPerspective() || needsScaleAny()
+            || needsGradient() || needsLCP() || needsMetadata();
+    }
 
     bool filmNegativeProcess(rtengine::Imagefloat *input, rtengine::Imagefloat *output, procparams::FilmNegativeParams &fnp,
                              const procparams::RAWParams &rawParams, const rtengine::ImageSource* imgsrc, const rtengine::ColorTemp &currWB);

@@ -165,8 +165,8 @@ public:
                 // needsTransform also covers metadata/LCP/lensfun and spatial
                 // effects, not just manual rotation/distortion. EXIF/coarse
                 // orientation is already applied by stage_init/getImage.
-                if (!source_preview::supported(scale,
-                        ipf_p->needsTransform(fw, fh, imgsrc->getRotateDegree(), imgsrc->getMetaData()), false)
+                // 验证实验：放行镜头校正（畸变/lensfun/色差/暗角），仅拒绝旋转/透视/缩放/渐变等复杂几何。
+                if (!source_preview::supported(scale, ipf_p->needsComplexGeometry(), false)
                     || params.framing.enabled || params.locallab.enabled) {
                     errorCode = -2;
                     return false;
