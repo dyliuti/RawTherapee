@@ -68,10 +68,16 @@ void processor_fixtures(const char* filename)
             session(create(params), rtengine::destroyWorkingImageSession);
         check(!session && error == -2, "unsupported source pipeline must reject");
     };
+    auto allow = [&](const rtengine::procparams::ProcParams& params) {
+        std::unique_ptr<rtengine::WorkingImageSession, decltype(&rtengine::destroyWorkingImageSession)>
+            session(create(params), rtengine::destroyWorkingImageSession);
+        check(session && !error, "source pipeline should accept");
+    };
     auto edited = p; edited.resize.allowUpscaling = true; reject(edited);
     edited = p; edited.resize.dataspec = 1; edited.resize.width = 128; reject(edited);
     edited = p; edited.rotate.degree = 2; reject(edited);
-    edited = p; edited.distortion.amount = 0.1; reject(edited);
+    // 镜头畸变校正（distortion）在缩放画布上已验证支持：放行，不再 reject。
+    edited = p; edited.distortion.amount = 0.1; allow(edited);
     edited = p; edited.perspective.method = "simple"; edited.perspective.horizontal = 10; reject(edited);
     edited = p; edited.framing.enabled = true; reject(edited);
     edited = p; edited.locallab.enabled = true; reject(edited);
