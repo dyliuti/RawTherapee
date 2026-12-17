@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 
 $installer = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'msvc_runtime.ps1')
-$src = "C:\pack\project\photo\raw\RawTherapee\rtengine\libraw"
+$src = Join-Path (Split-Path $installer -Parent) 'external\libraw'
 $work = Join-Path $blddir "libraw-cmake"
 New-Item -ItemType Directory -Force -Path "$Prefix\lib\pkgconfig", "$Prefix\include", $work | Out-Null
 

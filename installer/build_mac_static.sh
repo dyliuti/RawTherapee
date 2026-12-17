@@ -89,9 +89,9 @@ cmake --build "$BUILD_DIR" -j"$JOBS" --target rawengine
 
 BUILT_ARCHIVE="$BUILD_DIR/rtengine/libRawEngine.a"
 ENGINE_ARCHIVE="$BUILD_DIR/rtengine/librtengine.a"
-LIBRAW_ARCHIVE="$BUILD_DIR/rtengine/libraw/lib/.libs/libraw_r.a"
+LIBRAW_ARCHIVE="$BUILD_DIR/external/libraw/lib/.libs/libraw_r.a"
 FMT_ARCHIVE="$BUILD_DIR/_deps/fmt-build/libfmt.a"
-for a in "$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE"; do
+for a in "$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$BUILD_DIR/external/libcjson.a" "$BUILD_DIR/external/libjpeg_ijg.a" "$BUILD_DIR/external/libklt.a" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE"; do
     [[ -f "$a" ]] || { echo "[ERROR] expected static archive missing: $a"; exit 1; }
 done
 
@@ -122,14 +122,14 @@ done
 ARCHIVE="$OUTPUT_DIR/$ARCH/libtherapee.a"
 mkdir -p "$OUTPUT_DIR/$ARCH"
 libtool -static -o "$ARCHIVE" \
-    "${INIT_LIBS[@]}" "$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE" "${DEP_LIBS[@]}"
+    "${INIT_LIBS[@]}" "$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$BUILD_DIR/external/libcjson.a" "$BUILD_DIR/external/libjpeg_ijg.a" "$BUILD_DIR/external/libklt.a" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE" "${DEP_LIBS[@]}"
 
 # Headers (match build_ios.sh layout so rawtherapee.cmake include dir works).
 cp "$RT_DIR/rtengine/raw_engine.h" "$OUTPUT_DIR/include/"
 cp "$RT_DIR/rtengine/rawengine_types.h" "$OUTPUT_DIR/include/"
 cp "$RT_DIR/rtengine/raw_engine_error_def.h" "$OUTPUT_DIR/include/"
 mkdir -p "$OUTPUT_DIR/include/libraw"
-cp "$RT_DIR/rtengine/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
+cp "$RT_DIR/external/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
 
 # Link and run a consumer to catch missing symbols and startup failures. GLib +
 # cairo-quartz pull these system libs/frameworks; keep in sync with the

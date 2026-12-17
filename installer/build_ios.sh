@@ -60,7 +60,7 @@ cp "$RT_DIR/rtengine/raw_engine.h" "$OUTPUT_DIR/include/"
 cp "$RT_DIR/rtengine/rawengine_types.h" "$OUTPUT_DIR/include/"
 cp "$RT_DIR/rtengine/raw_engine_error_def.h" "$OUTPUT_DIR/include/"
 mkdir -p "$OUTPUT_DIR/include/libraw"
-cp "$RT_DIR/rtengine/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
+cp "$RT_DIR/external/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
 
 build_slice() {
     local sdk="$1"
@@ -120,12 +120,15 @@ build_slice() {
     "$CMAKE_BIN" --build "$build_dir" -j"$JOBS" --target rawengine
 
     local engine_archive="$build_dir/rtengine/librtengine.a"
-    local libraw_archive="$build_dir/rtengine/libraw/lib/.libs/libraw_r.a"
+    local libraw_archive="$build_dir/external/libraw/lib/.libs/libraw_r.a"
+    local cjson_archive="$build_dir/external/libcjson.a"
+    local jpeg_ijg_archive="$build_dir/external/libjpeg_ijg.a"
+    local klt_archive="$build_dir/external/libklt.a"
     # FetchContent builds fmt inside the CMake tree, not deps_prefix/lib.
     # rtengine's PUBLIC link dependency is not absorbed into a static archive.
     local fmt_archive="$build_dir/_deps/fmt-build/libfmt.a"
-    if [[ ! -f "$built_archive" || ! -f "$engine_archive" ]]; then
-        echo "[ERROR] Static library not found: $built_archive"
+    if [[ ! -f "$built_archive" || ! -f "$engine_archive" || ! -f "$cjson_archive" || ! -f "$jpeg_ijg_archive" || ! -f "$klt_archive" ]]; then
+        echo "[ERROR] Static engine archive or external component not found"
         exit 1
     fi
     if [[ ! -f "$libraw_archive" ]]; then
@@ -154,7 +157,8 @@ build_slice() {
         dependency_libs+=("$dependency_lib")
     done
     libtool -static -o "$archive" \
-        "$built_archive" "$engine_archive" "$libraw_archive" "$fmt_archive" "${dependency_libs[@]}"
+        "$built_archive" "$engine_archive" "$cjson_archive" "$jpeg_ijg_archive" "$klt_archive" \
+        "$libraw_archive" "$fmt_archive" "${dependency_libs[@]}"
 
     # Archive creation alone does not detect missing transitive symbols. Link
     # (but do not run) a consumer before packaging/installing the XCFramework.

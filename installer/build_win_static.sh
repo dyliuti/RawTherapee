@@ -83,13 +83,13 @@ cmake --build "$BUILD_DIR" -j"$JOBS" --target rawengine
 # ---------- 收集待合并的静态库 ----------
 BUILT_ARCHIVE="$BUILD_DIR/rtengine/libRawEngine.a"
 ENGINE_ARCHIVE="$BUILD_DIR/rtengine/librtengine.a"
-LIBRAW_ARCHIVE="$BUILD_DIR/rtengine/libraw/lib/.libs/libraw_r.a"
+LIBRAW_ARCHIVE="$BUILD_DIR/external/libraw/lib/.libs/libraw_r.a"
 FMT_ARCHIVE="$BUILD_DIR/_deps/fmt-build/libfmt.a"
-for a in "$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE"; do
+for a in "$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$BUILD_DIR/external/libcjson.a" "$BUILD_DIR/external/libjpeg_ijg.a" "$BUILD_DIR/external/libklt.a" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE"; do
     [[ -f "$a" ]] || { echo "[ERROR] expected static archive missing: $a"; exit 1; }
 done
 
-ARCHIVES=("$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE")
+ARCHIVES=("$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$BUILD_DIR/external/libcjson.a" "$BUILD_DIR/external/libjpeg_ijg.a" "$BUILD_DIR/external/libklt.a" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE")
 # ucrt64 前缀里全部 .a（turbojpeg 与 jpeg 核心重复，去掉）。
 for dep in /ucrt64/lib/*.a; do
     [[ -f "$dep" ]] || continue
@@ -124,7 +124,7 @@ cp "$RT_DIR/rtengine/raw_engine.h"           "$OUTPUT_DIR/include/"
 cp "$RT_DIR/rtengine/rawengine_types.h"      "$OUTPUT_DIR/include/"
 cp "$RT_DIR/rtengine/raw_engine_error_def.h" "$OUTPUT_DIR/include/"
 mkdir -p "$OUTPUT_DIR/include/libraw"
-cp "$RT_DIR/rtengine/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
+cp "$RT_DIR/external/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
 
 # ---------- 运行时资源 ----------
 RTDATA_DIR="$RT_DIR/rtdata"

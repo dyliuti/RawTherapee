@@ -215,8 +215,10 @@ $candidates = @(
     "$build\rtengine\librtengine.lib",
     "$build\rtengine\rtengine.lib",
     "$build\rtengine\RawEngine.lib",
-    "$build\rtengine\libraw\lib\libraw_r.lib",
-    "$build\rtengine\libraw\lib\libraw.lib",
+    "$build\external\cjson.lib",
+    "$build\external\jpeg_ijg.lib",
+    "$build\external\klt.lib",
+    "$prefix\lib\libraw_r.lib",
     "$build\_deps\fmt-build\libfmt.lib",
     "$build\_deps\fmt-build\fmt.lib"
 )
@@ -288,7 +290,7 @@ Copy-Item "$rt\rtengine\raw_engine.h" $out\include -Force
 Copy-Item "$rt\rtengine\rawengine_types.h" $out\include -Force
 Copy-Item "$rt\rtengine\raw_engine_error_def.h" $out\include -Force
 New-Item -ItemType Directory -Force -Path "$out\include\libraw" | Out-Null
-Copy-Item "$rt\rtengine\libraw\libraw\*.h" "$out\include\libraw\" -Force
+Copy-Item "$rt\external\libraw\libraw\*.h" "$out\include\libraw\" -Force
 
 # ---------- runtime resources ----------
 $rtdata = Join-Path $rt "rtdata"

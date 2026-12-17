@@ -93,7 +93,7 @@ cp "$RT_DIR/rtengine/raw_engine.h" "$OUTPUT_DIR/include/"
 cp "$RT_DIR/rtengine/rawengine_types.h" "$OUTPUT_DIR/include/"
 cp "$RT_DIR/rtengine/raw_engine_error_def.h" "$OUTPUT_DIR/include/"
 mkdir -p "$OUTPUT_DIR/include/libraw"
-cp "$RT_DIR/rtengine/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
+cp "$RT_DIR/external/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
 
 # RUN (not just link) a consumer: loading the dylib fires GLib's constructor
 # (glib_init). The static-.a-in-libutil build aborted here; this proves the

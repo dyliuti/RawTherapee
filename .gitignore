@@ -53,6 +53,17 @@ installer/output_ios
 installer/output_ios_deps
 installer/output_ios_backup*
 installer/build_ios_libomp/
+installer/build_win_msvc_static/
+installer/msvc_deps/
+installer/output_win_msvc-md/
+installer/output_win_msvc/
+installer/output_win_msvc_static-pe-md/
+build_win_msvc_static_pe-md/
+build_win_msvc*
+installer/msvc-prefix/
+installer/msvc-prefix-md/
+installer/msvc-prefix-pe/
+installer/msvc-prefix-pe-md/
 
 rtdata/rawtherapee.desktop
 rtengine/librtengine.a
@@ -75,3 +86,8 @@ clean
 *.tar
 *.xz
 *.zip
+
+# Don't alter LibRaw files managed using git subtree.
+# Must be last to override all previous settings!
+!external/libraw/
+!external/libraw/**

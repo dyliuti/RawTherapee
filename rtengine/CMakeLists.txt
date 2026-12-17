@@ -7,6 +7,9 @@ set(PROCPARAM_SRCS
 )
 
 set(RTENGINESOURCEFILES
+    # We may override new/delete when memory profiling is enabled
+    newdelete.cc
+
     alpha.cc
     ahd_demosaic_RT.cc
     amaze_demosaic_RT.cc
@@ -23,7 +26,6 @@ set(RTENGINESOURCEFILES
     cfa_linedn_RT.cc
     ciecam02.cc
     cieimage.cc
-    cJSON.c
     clutstore.cc
     color.cc
     colortemp.cc
@@ -83,8 +85,6 @@ set(RTENGINESOURCEFILES
     iptransform.cc
     ipvibrance.cc
     ipwavelet.cc
-    jdatasrc.cc
-    jpeg_ijg/jpeg_memsrc.cc
     labimage.cc
     lcp.cc
     lensmetadata.cc
@@ -156,22 +156,6 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_G
     )
 endif()
 
-if(NOT WITH_SYSTEM_KLT)
-    set(RTENGINESOURCEFILES ${RTENGINESOURCEFILES}
-        klt/convolve.cc
-        klt/error.cc
-        klt/klt_util.cc
-        klt/klt.cc
-        klt/pnmio.cc
-        klt/pyramid.cc
-        klt/selectGoodFeatures.cc
-        klt/storeFeatures.cc
-        klt/trackFeatures.cc
-        klt/writeFeatures.cc
-    )
-    set(KLT_LIBRARIES)
-endif()
-
 # SVG rendering (svgrender.cc) is only used by the desktop GUI and requires an
 # SVG backend (librsvg/lunasvg). The raw engine never calls it, so drop it from
 # RAWENGINE_ONLY builds to avoid pulling an SVG backend on Android.
@@ -185,7 +169,6 @@ file(GLOB POMRAW_COMPAT_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/ppp_compat/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/ppp_compat/generated/*.cpp)
 list(APPEND RTENGINESOURCEFILES ${POMRAW_COMPAT_SOURCES})
-
 add_library(rtengine STATIC "${RTENGINESOURCEFILES}")
 target_include_directories(rtengine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/ppp_compat
@@ -216,20 +199,15 @@ if(WITH_BENCHMARK)
     target_compile_definitions(rtengine PUBLIC "BENCHMARK")
 endif()
 
-# When linking against RT's version of libraw, there will be linking issues for
-# jpeg and zlib if libraw is not linked before them.
-if(NOT WITH_SYSTEM_LIBRAW)
-    include(LibRaw.cmake)
-    target_include_directories(rtengine PRIVATE "${CMAKE_SOURCE_DIR}/rtengine/libraw")
-    target_link_libraries(rtengine PUBLIC ${LIBRAW_LIBRARIES})
-else()
-    target_link_libraries(rtengine PUBLIC PkgConfig::LIBRAW)
-endif()
-
 target_link_libraries(rtengine
     PUBLIC
+        # When linking against RT's version of libraw, there will be linking
+        # issues for jpeg and zlib if libraw is not linked before them.
+        External::LibRaw
+        External::cjson
+        External::jpeg_ijg
+        External::klt
         fmt::fmt
-        JPEG::JPEG
         PkgConfig::CAIROMM
         PkgConfig::EXIV2
         PkgConfig::EXPAT
@@ -261,14 +239,6 @@ if(JXL_FOUND)
     endif()
 endif()
 
-if(NOT WITH_SYSTEM_KLT)
-    target_include_directories(rtengine PUBLIC "${CMAKE_SOURCE_DIR}/rtengine/klt")
-    # Source files are compiled as part of rtengine directly.
-else()
-    target_include_directories(rtengine PUBLIC ${KLT_INCLUDE_DIRS})
-    target_link_libraries(rtengine PUBLIC ${KLT_LIBRARIES})
-endif()
-
 if(OpenMP_CXX_FOUND)
     target_link_libraries(rtengine PUBLIC OpenMP::OpenMP_CXX)
 endif()
@@ -292,6 +262,22 @@ if(NOT RAWENGINE_ONLY)
         target_compile_definitions(rtengine PUBLIC "SVG_BACKEND_LUNASVG")
     else()
         message(FATAL_ERROR "Unknown SVG rendering backend")
+    endif()
+endif()
+
+if(TCMALLOC_FOUND)
+    target_compile_definitions(rtengine PUBLIC "RT_USING_TCMALLOC")
+endif()
+
+if(WITH_TRACY_PROFILER)
+    target_link_libraries(rtengine PUBLIC Tracy::TracyClient)
+    target_compile_definitions(rtengine PUBLIC "RT_TRACING_ENABLE")
+
+    if(WITH_TRACY_MEMORY_PROFILING)
+        if(TCMALLOC_FOUND AND NOT WITH_TRACY_ON_DEMAND)
+            message(SEND_ERROR "-DWITH_TRACY_ON_DEMAND=ON is required for memory profiling with tcmalloc")
+        endif()
+        target_compile_definitions(rtengine PUBLIC "WITH_TRACY_MEMORY_PROFILING")
     endif()
 endif()
 
@@ -370,7 +356,7 @@ target_include_directories(rawengine PRIVATE
     ${CMAKE_BINARY_DIR}/rtgui       # for generated version.h
 )
 if(NOT WITH_SYSTEM_LIBRAW)
-    target_include_directories(rawengine PRIVATE "${CMAKE_SOURCE_DIR}/rtengine/libraw")
+    target_include_directories(rawengine PRIVATE "${CMAKE_SOURCE_DIR}/external/libraw")
 endif()
 # Define RAWENGINE_EXPORTS so RAWENGINE_API → __declspec(dllexport) for this target.
 # RAWENGINE_STATIC instead blanks the macro (no DLL boundary) and is propagated to
