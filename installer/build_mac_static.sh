@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
-# Build RawEngine for native macOS arm64 as a SINGLE merged static library
-# (installer/output_mac_static/arm64/libtherapee.a) that pulls in rtengine,
-# vendored LibRaw, fmt, and every third-party static dep from output_mac_deps.
-#
-# Goal: desktop distribution with no scattered .dylib — the consumer links one
-# archive and only needs the system C++/math libs and a few Apple frameworks.
-# This mirrors build_ios.sh's libtool merge, but targets the macOS SDK.
+# Build macOS RawEngine as output_mac_static/<arch>/libtherapee.a.
+# PhotoEditor supplies the shared codec dependencies listed in EXCLUDED_DEPS.
 #
 # Prerequisite: run build_mac_deps.sh first (static dep prefix).
 #
 # Usage:
-#   bash build_mac_static.sh [--clean]
+#   bash build_mac_static.sh [--arch arm64|x86_64] [--clean]
 #   MAC_DEPS_ROOT=/path/to/output_mac_deps RAWENGINE_INSTALL_DIR=/dst bash build_mac_static.sh
+#   PHOTOEDITOR_RAWTHERAPEE_MAC_DIR=/path/to/extra/rawtherapee/mac bash build_mac_static.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,7 +45,6 @@ fi
 [[ $DO_CLEAN -eq 1 ]] && rm -rf "$BUILD_DIR" "$OUTPUT_DIR"
 mkdir -p "$BUILD_DIR" "$OUTPUT_DIR/include" "$OUTPUT_DIR/resource"
 SYSROOT="$(xcrun --sdk macosx --show-sdk-path)"
-# APPEND_MARKER_1
 
 # OpenMP: keep the merged archive fully self-contained by default (no libomp
 # companion dylib). Opt in by providing a STATIC libomp.a + omp.h in the dep
@@ -91,7 +86,6 @@ cmake -S "$RT_DIR" -B "$BUILD_DIR" -G Ninja \
     -DWITH_SYSTEM_LIBRAW=OFF \
     "${OMP_ARGS[@]}"
 cmake --build "$BUILD_DIR" -j"$JOBS" --target rawengine
-# APPEND_MARKER_2
 
 BUILT_ARCHIVE="$BUILD_DIR/rtengine/libRawEngine.a"
 ENGINE_ARCHIVE="$BUILD_DIR/rtengine/librtengine.a"
@@ -103,21 +97,32 @@ done
 
 # A static library does not absorb its static deps. Merge wrapper + rtengine +
 # vendored LibRaw + fmt + every dep-prefix *.a into one consumer-facing archive.
+# 与 PhotoEditor 的 ImgDecodec vendored 静态栈去重（同 Windows 静态版）：这六个库
+# ImgDecodec 自己也带（版本略不同），并入 libtherapee.a 会在 app 链接时与 ImgDecodec
+# 同名符号重复；改为由 ImgDecodec 的链接行提供，最终可执行文件里每个符号只出现一份。
+EXCLUDED_DEPS="libexiv2.a liblcms2.a libjpeg.a libtiff.a libexpat.a libz.a"
+# Darwin runs initializers in archive member order. Initialize GLib's quark
+# table and GObject before glibmm/giomm or RT's C++ global constructors.
+INIT_LIBS=("$DEPS_PREFIX/lib/libglib-2.0.a" "$DEPS_PREFIX/lib/libgobject-2.0.a")
 DEP_LIBS=()
 for dep in "$DEPS_PREFIX"/lib/*.a; do
     [[ -f "$dep" ]] || continue
     base="$(basename "$dep")"
+    [[ "$base" == libglib-2.0.a || "$base" == libgobject-2.0.a ]] && continue
     # RawTherapee uses the regular JPEG API; TurboJPEG duplicates jpeg_* cores.
     [[ "$base" == "libturbojpeg.a" ]] && continue
     # Use the fmt built into the CMake tree, never a second prefix copy.
     [[ "$base" == "libfmt.a" ]] && continue
+    case " $EXCLUDED_DEPS " in
+        *" $base "*) echo "[merge] skip (provided by ImgDecodec): $base"; continue ;;
+    esac
     DEP_LIBS+=("$dep")
 done
 
 ARCHIVE="$OUTPUT_DIR/$ARCH/libtherapee.a"
 mkdir -p "$OUTPUT_DIR/$ARCH"
 libtool -static -o "$ARCHIVE" \
-    "$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE" "${DEP_LIBS[@]}"
+    "${INIT_LIBS[@]}" "$BUILT_ARCHIVE" "$ENGINE_ARCHIVE" "$LIBRAW_ARCHIVE" "$FMT_ARCHIVE" "${DEP_LIBS[@]}"
 
 # Headers (match build_ios.sh layout so rawtherapee.cmake include dir works).
 cp "$RT_DIR/rtengine/raw_engine.h" "$OUTPUT_DIR/include/"
@@ -126,21 +131,29 @@ cp "$RT_DIR/rtengine/raw_engine_error_def.h" "$OUTPUT_DIR/include/"
 mkdir -p "$OUTPUT_DIR/include/libraw"
 cp "$RT_DIR/rtengine/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
 
-# Link (don't run) a consumer to catch missing transitive symbols. GLib +
-# cairo-quartz + exiv2 pull these system libs/frameworks; keep in sync with the
+# Link and run a consumer to catch missing symbols and startup failures. GLib +
+# cairo-quartz pull these system libs/frameworks; keep in sync with the
 # INTERFACE_LINK_LIBRARIES list in PhotoEditor's rawtherapee.cmake Darwin branch.
-LINKCHECK_SRC="$BUILD_DIR/rawengine_linkcheck.cpp"
-printf '%s\n' '#include "raw_engine.h"' \
-    'int main() { return rte_api_version() > 0 ? 0 : 1; }' > "$LINKCHECK_SRC"
-xcrun --sdk macosx clang++ -arch "$ARCH" -isysroot "$SYSROOT" \
-    "-mmacosx-version-min=$DEPLOYMENT_TARGET" \
-    -I"$OUTPUT_DIR/include" "$LINKCHECK_SRC" "$ARCHIVE" \
-    -lc++ -lm -liconv -lz -lresolv \
-    -framework Foundation -framework CoreFoundation -framework CoreServices \
-    -framework ApplicationServices -framework CoreGraphics -framework AppKit \
-    -o "$BUILD_DIR/rawengine_linkcheck"
-echo "[verify] consumer link passed"
-# APPEND_MARKER_3
+# 六个 ImgDecodec 拥有的库(exiv2/lcms2/jpeg/tiff/expat/zlib)有意不进 libtherapee.a，
+# 单靠本归档无法解析它们的符号——通过 RAWENGINE_EXTERNAL_LIBS 传入这些库即可跑自检，
+# 否则跳过；真正的完整链接验证在 PhotoEditor 的 app 构建里（那里会链 ImgDecodec）。
+if [[ -n "${RAWENGINE_EXTERNAL_LIBS:-}" ]]; then
+    LINKCHECK_SRC="$BUILD_DIR/rawengine_linkcheck.cpp"
+    printf '%s\n' '#include "raw_engine.h"' \
+        'int main() { return rte_api_version() > 0 ? 0 : 1; }' > "$LINKCHECK_SRC"
+    xcrun --sdk macosx clang++ -arch "$ARCH" -isysroot "$SYSROOT" \
+        "-mmacosx-version-min=$DEPLOYMENT_TARGET" \
+        -I"$OUTPUT_DIR/include" "$LINKCHECK_SRC" "$ARCHIVE" \
+        $RAWENGINE_EXTERNAL_LIBS \
+        -lc++ -lm -liconv -lresolv \
+        -framework Foundation -framework CoreFoundation -framework CoreServices \
+        -framework ApplicationServices -framework CoreGraphics -framework AppKit \
+        -o "$BUILD_DIR/rawengine_linkcheck"
+    "$BUILD_DIR/rawengine_linkcheck"
+    echo "[verify] consumer link and startup passed (with external libs)"
+else
+    echo "[verify] skipped standalone linkcheck (exiv2/lcms2/jpeg/tiff/expat/zlib come from ImgDecodec)"
+fi
 
 # Runtime resources (color/camera tables), same set as build_ios.sh.
 RTDATA_DIR="$RT_DIR/rtdata"
@@ -158,6 +171,17 @@ if [[ -n "$RAWENGINE_INSTALL_DIR" ]]; then
     cp "$ARCHIVE" "$RAWENGINE_INSTALL_DIR/$ARCH/"
     cp "$OUTPUT_DIR/include/"*.h "$RAWENGINE_INSTALL_DIR/include/"
     echo "Installed merged static engine to: $RAWENGINE_INSTALL_DIR"
+fi
+
+# Refresh only the selected PhotoEditor prebuilt, preserving the shared SDK headers.
+if [[ -n "${PHOTOEDITOR_RAWTHERAPEE_MAC_DIR:-}" ]]; then
+    slice="$ARCH"
+    [[ "$slice" == x86_64 ]] && slice=intel
+    dest="$PHOTOEDITOR_RAWTHERAPEE_MAC_DIR/$slice"
+    [[ -d "$dest" ]] || { echo "[ERROR] missing PhotoEditor slice: $dest"; exit 1; }
+    xcrun lipo "$ARCHIVE" -verify_arch "$ARCH"
+    cmake -E copy_if_different "$ARCHIVE" "$dest/libtherapee.a"
+    echo "Installed PhotoEditor archive: $dest/libtherapee.a"
 fi
 
 echo ""

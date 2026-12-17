@@ -190,6 +190,8 @@ write_meson_native_file() {
 [binaries]
 c = '$CC'
 cpp = '$CXX'
+objc = '$CC'
+objcpp = '$CXX'
 ar = '$AR'
 strip = '$STRIP'
 pkg-config = '$(command -v pkg-config)'
@@ -200,8 +202,12 @@ pkg_config_libdir = '$PKG_CONFIG_LIBDIR'
 [built-in options]
 c_args = ['-arch', '$ARCH', '-isysroot', '$SYSROOT', '$MIN_FLAG', '-fPIC']
 cpp_args = ['-arch', '$ARCH', '-isysroot', '$SYSROOT', '$MIN_FLAG', '-fPIC', '-stdlib=libc++']
+objc_args = ['-arch', '$ARCH', '-isysroot', '$SYSROOT', '$MIN_FLAG', '-fPIC']
+objcpp_args = ['-arch', '$ARCH', '-isysroot', '$SYSROOT', '$MIN_FLAG', '-fPIC', '-stdlib=libc++']
 c_link_args = ['-arch', '$ARCH', '-isysroot', '$SYSROOT', '$MIN_FLAG']
 cpp_link_args = ['-arch', '$ARCH', '-isysroot', '$SYSROOT', '$MIN_FLAG', '-stdlib=libc++']
+objc_link_args = ['-arch', '$ARCH', '-isysroot', '$SYSROOT', '$MIN_FLAG']
+objcpp_link_args = ['-arch', '$ARCH', '-isysroot', '$SYSROOT', '$MIN_FLAG', '-stdlib=libc++']
 default_library = 'static'
 EOF
 }
