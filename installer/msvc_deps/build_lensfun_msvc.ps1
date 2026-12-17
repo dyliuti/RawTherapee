@@ -1,4 +1,4 @@
-# Build lensfun as a static /MT library with a generated CMake project.
+# Build lensfun as a static library with a generated CMake project.
 #
 # lensfun's own CMakeLists aborts right after project() under this toolchain, and
 # the prefix therefore kept a stale /MD lensfun.lib, which poisoned the merged
@@ -6,12 +6,13 @@
 # same way: generate a minimal CMakeLists and build that instead.
 #
 # Output: <prefix>/lib/{lensfun,tre_regex}.lib + include/lensfun + lib/lensfun.pc
+param([ValidateSet('MD','MT')][string]$Runtime = 'MD', [string]$Prefix = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'msvc_runtime.ps1')
 . (Join-Path $PSScriptRoot 'msvc_env.ps1')
 
-$Prefix = 'C:\pack\project\photo\raw\RawTherapee\installer\msvc-prefix'
-$Src    = Join-Path $PSScriptRoot 'src\lensfun'
-$Work   = Join-Path $PSScriptRoot 'build\lensfun-cmake'
+$Src    = Join-Path $srcdir 'lensfun'
+$Work   = Join-Path $blddir 'lensfun-cmake'
 New-Item -ItemType Directory -Force -Path "$Prefix\lib\pkgconfig", "$Prefix\include", $Work | Out-Null
 
 # MSVC has no <regex.h>, so lensfun needs its bundled TRE regex (tre_regex).
@@ -22,7 +23,6 @@ New-Item -ItemType Directory -Force -Path "$Prefix\lib\pkgconfig", "$Prefix\incl
 $cmake = @'
 cmake_minimum_required(VERSION 3.15)
 project(lensfun_static C CXX)
-set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 file(GLOB TRE_SRC "@LFSRC@/libs/regex/*.c")
 add_library(tre_regex STATIC ${TRE_SRC})
 target_include_directories(tre_regex PRIVATE
@@ -58,8 +58,8 @@ target_include_directories(lensfun PRIVATE
 target_compile_definitions(lensfun PRIVATE
   CONF_LENSFUN_STATIC PLATFORM_WINDOWS
   "HAVE_GLIB=1")
-target_compile_options(lensfun PRIVATE /MT /DPLATFORM_WINDOWS /EHsc)
-target_link_libraries(lensfun PRIVATE $ENV{LF_GLIB_LIBS} tre_regex)
+target_compile_options(lensfun PRIVATE /DPLATFORM_WINDOWS /EHsc)
+target_link_libraries(lensfun PRIVATE tre_regex)
 set_target_properties(lensfun PROPERTIES OUTPUT_NAME lensfun)
 '@
 [IO.File]::WriteAllText((Join-Path $Work 'CMakeLists.txt'), $cmake.Replace('@LFSRC@', $Src.Replace('\', '/')).Replace('@LFWORK@', $Work.Replace('\', '/')), (New-Object Text.UTF8Encoding($false)))
@@ -90,8 +90,7 @@ $hdr = Get-Content "$Src\include\lensfun\lensfun.h.in" -Raw -Encoding UTF8
 $hdr = $hdr.Replace('@VERSION_MAJOR@', '0').Replace('@VERSION_MINOR@', '3').Replace('@VERSION_MICRO@', '4').Replace('@VERSION_BUGFIX@', '0')
 [IO.File]::WriteAllText((Join-Path $Work 'lensfun\lensfun.h'), $hdr, (New-Object Text.UTF8Encoding($false)))
 $env:LF_GLIB_INCLUDE_DIRS = "$Prefix\include\glib-2.0;$Prefix\lib\glib-2.0\include;$Prefix\include"
-$env:LF_GLIB_LIBS = "$Prefix\lib\glib-2.0.lib;$Prefix\lib\gobject-2.0.lib;$Prefix\lib\gio-2.0.lib;$Prefix\lib\intl.lib"
-& cmake -S $Work -B $b -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$Prefix
+& cmake -S $Work -B $b -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$Prefix" "-DCMAKE_MSVC_RUNTIME_LIBRARY=$cmakeRuntime"
 if ($LASTEXITCODE -ne 0) { throw 'lensfun configure failed' }
 & cmake --build $b --parallel
 if ($LASTEXITCODE -ne 0) { throw 'lensfun build failed' }
@@ -99,5 +98,16 @@ if ($LASTEXITCODE -ne 0) { throw 'lensfun build failed' }
 Copy-Item "$b\lensfun.lib" "$Prefix\lib\lensfun.lib" -Force
 Copy-Item "$b\tre_regex.lib" "$Prefix\lib\tre_regex.lib" -Force
 New-Item -ItemType Directory -Force -Path "$Prefix\include\lensfun" | Out-Null
-Copy-Item "$Src\include\lensfun\*.h" "$Prefix\include\lensfun\" -Force
-Write-Host 'lensfun + tre_regex static (/MT) installed'
+Copy-Item "$Work\lensfun\lensfun.h" "$Prefix\include\lensfun\" -Force
+@(
+    "prefix=$($Prefix.Replace('\','/'))",
+    'libdir=${prefix}/lib',
+    'includedir=${prefix}/include',
+    'Name: lensfun',
+    'Description: Lens correction library',
+    'Version: 0.3.4',
+    'Requires.private: glib-2.0',
+    'Libs: -L${libdir} -llensfun -ltre_regex',
+    'Cflags: -I${includedir} -I${includedir}/lensfun'
+) | Set-Content "$Prefix\lib\pkgconfig\lensfun.pc" -Encoding ASCII
+Write-Host "lensfun + tre_regex static (/$Runtime) installed"

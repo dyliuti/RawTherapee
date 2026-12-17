@@ -1,11 +1,11 @@
 # libiptcdata 1.0.5 is autotools-only; compile its few .c files with cl/lib.
 # Output: <prefix>/lib/libiptcdata.lib + include/libiptcdata + libiptcdata.pc
 # Reuses android_build\dl\libiptcdata.tar.gz so no download URL has to be guessed.
+param([ValidateSet('MD','MT')][string]$Runtime = 'MD', [string]$Prefix = '')
 $ErrorActionPreference = "Stop"
 
 $installer = Split-Path $PSScriptRoot -Parent
-$Prefix = Join-Path $installer "msvc-prefix"
-if ($env:RT_MSVS_PREFIX) { $Prefix = $env:RT_MSVS_PREFIX }
+. (Join-Path $PSScriptRoot 'msvc_runtime.ps1')
 New-Item -ItemType Directory -Force -Path "$Prefix\lib\pkgconfig", "$Prefix\include" | Out-Null
 
 . (Join-Path $PSScriptRoot "msvc_env.ps1")
@@ -15,7 +15,7 @@ $arc = Join-Path $PSScriptRoot "dl\libiptcdata.tar.gz"
 if (-not (Test-Path $arc)) {
     if (Test-Path $dl) { Copy-Item $dl $arc } else { throw "libiptcdata.tar.gz not found ($dl)" }
 }
-$work = Join-Path $PSScriptRoot "src\libiptcdata"
+$work = Join-Path $srcdir "libiptcdata"
 if (-not (Test-Path "$work\libiptcdata\iptc.c")) {
     if (Test-Path $work) { Remove-Item $work -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -34,13 +34,13 @@ $cfg = @(
 Set-Content "$s\config.h" $cfg -Encoding ASCII
 "#include <stdint.h>" | Set-Content "$s\_stdint.h" -Encoding ASCII
 
-$obj = Join-Path $PSScriptRoot "build\libiptcdata-obj"
+$obj = Join-Path $blddir "libiptcdata-obj"
 if (Test-Path $obj) { Remove-Item $obj -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $obj | Out-Null
 # i18n.h only no-ops bindtextdomain() when WIN32 (not _WIN32) is defined, so
 # define it explicitly and GETTEXT_PACKAGE is never evaluated.
 foreach ($c in Get-ChildItem "$s\*.c") {
-    & cl /nologo /c /O2 /MT /DHAVE_CONFIG_H /DWIN32 /I"$s" /I"$work" /Fo"$obj\$($c.BaseName).obj" $c.FullName
+    & cl /nologo /c /O2 "/$Runtime" /DHAVE_CONFIG_H /DWIN32 /I"$s" /I"$work" /Fo"$obj\$($c.BaseName).obj" $c.FullName
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $($c.Name)" }
 }
 $lib = "$Prefix\lib\libiptcdata.lib"

@@ -1,24 +1,14 @@
 # =============================================================================
-# build_rt_msvc_static.ps1 - build rawengine as a SINGLE /MT static library.
-#
-# Consumes the prefix produced by build_deps.ps1 (installer/msvc-prefix) and
-# merges libRawEngine + librtengine + vendored LibRaw + fmt + every dependency
-# .lib into installer/output_win_msvc/lib/libtherapee.lib via MSVC lib.exe.
-#
-# The result is /MT (static CRT) and is meant to be linked into ImgDecodec.dll.
-# ImgDecodec already links its own exiv2/lcms2/libtiff/libjpeg/expat/zlib, so
-# by default RT is compiled against PhotoEditor's copies of those headers and
-# the six libraries are left out of the merge: one copy each in ImgDecodec.dll,
-# never two versions of the same symbols. -SelfContained merges RT's own copies
-# instead (for a standalone consumer).
-#
-# The only runtime DLL is LLVM's OpenMP runtime: consumers link lib/libomp.lib
-# and ship bin/libomp.dll.
+# Release static engine, /MD by default. The six archives shared with
+# ImgDecodec are built here, excluded from the merge and shipped separately.
+# Only explicit -Runtime MT uses the legacy PhotoEditor overlay.
+# Ship libomp.dll alongside the consumer; /MD also needs the VC runtime.
 #
 # Usage:
 #   powershell -File build_rt_msvc_static.ps1 [-Clean] [-Install] [-SelfContained]
 # =============================================================================
 param(
+    [ValidateSet('MD','MT')][string]$Runtime = 'MD',
     [switch]$Clean,
     [switch]$Install,
     [switch]$SelfContained,
@@ -27,26 +17,28 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
-$installer  = Split-Path $PSScriptRoot -Parent
+$Prefix = ''
+. (Join-Path $PSScriptRoot 'msvc_runtime.ps1')
 $rt         = Split-Path $installer -Parent
-$basePrefix = Join-Path $installer "msvc-prefix"
 $pkgconf    = "C:\pack\app\code\msys2\mingw64\bin\pkg-config.exe"
 
 $pe       = "C:\pack\project\photo\PhotoEditor\src"
 $peInc    = "$pe\lib\imgdecode\include"
 $peLib    = "$pe\3rdparty\extra\imgdecode\windows"
 $peZlib   = "$pe\3rdparty\3rdparty\zlib_1.3.1\libs\win64\zlib.lib"
-$peRawDir = "$pe\3rdparty\extra\rawtherapee\windows\static"
+$peRawDir = "$pe\3rdparty\extra\rawtherapee\windows\static$suffix"
+$peMdDir  = "$peLib\md"
+if ($Install -and $SelfContained) { throw '-Install requires the shared build' }
 
 if ($SelfContained) {
     $prefix = $basePrefix
-    $build  = Join-Path $rt "build_win_msvc_static"
-    $out    = Join-Path $installer "output_win_msvc_sc"
+    $build  = Join-Path $rt "build_win_msvc_static$suffix"
+    $out    = Join-Path $installer "output_win_msvc_sc$suffix"
 } else {
     # Separate build dir: FindPkgConfig caches include paths per build tree.
-    $prefix = Join-Path $installer "msvc-prefix-pe"
-    $build  = Join-Path $rt "build_win_msvc_static_pe"
-    $out    = Join-Path $installer "output_win_msvc"
+    $prefix = Join-Path $installer "msvc-prefix-pe$suffix"
+    $build  = Join-Path $rt "build_win_msvc_static_pe$suffix"
+    $out    = Join-Path $installer "output_win_msvc$suffix"
 }
 
 if (-not (Test-Path "$basePrefix\lib")) { throw "dep prefix missing: $basePrefix (run build_deps.ps1 first)" }
@@ -62,23 +54,28 @@ $peArchives = @("avcodec", "avdevice", "avfilter", "avformat", "avutil", "bz2", 
     "swresample", "swscale", "tiff", "turbojpeg-static", "x265-static", "zstd",
     "INIReader", "inih", "brotlicommon", "brotlidec", "brotlienc")
 
+$mdShared = @("exiv2.lib", "lcms2.lib", "jpeg-static.lib", "tiff.lib", "libexpatMD.lib", "zlib.lib")
 if (-not $SelfContained) {
-    foreach ($p in @($peInc, $peLib, $peZlib)) { if (-not (Test-Path $p)) { throw "PhotoEditor dependency missing: $p" } }
 
-    # Overlay prefix = msvc-prefix with PhotoEditor's headers for the shared six.
-    # robocopy /MIR also restores files the previous overlay replaced.
-    & robocopy $basePrefix $prefix /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    # Copy only inside RT; never mirror (purge) any PhotoEditor directory.
+    & robocopy $basePrefix $prefix /E /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy $basePrefix -> $prefix failed ($LASTEXITCODE)" }
     $global:LASTEXITCODE = 0
 
     $peHeaders = @("zlib.h", "zconf.h", "tiff.h", "tiffio.h", "tiffconf.h", "tiffvers.h",
         "lcms2.h", "lcms2_plugin.h", "jpeglib.h", "jmorecfg.h", "jerror.h", "jconfig.h",
         "expat.h", "expat_external.h")
-    foreach ($h in $peHeaders) { Copy-Item "$peInc\$h" "$prefix\include\$h" -Force }
-    if (Test-Path "$prefix\include\exiv2") { Remove-Item "$prefix\include\exiv2" -Recurse -Force }
-    Copy-Item "$peInc\exiv2" "$prefix\include\exiv2" -Recurse -Force
-    # tiffio.hxx is libtiff 4.7's C++ header; the shared tiff.lib is 4.5.1 without tiffxx.
-    Remove-Item "$prefix\include\tiffio.hxx" -Force -ErrorAction SilentlyContinue
+    if ($md) {
+        $peHeaders += "expat_config.h", "tiffio.hxx"
+        # The zlib 1.3.1 installer also emits a DLL import library named zlib.lib.
+        Copy-Item "$prefix\lib\zlibstatic.lib" "$prefix\lib\zlib.lib" -Force
+    } else {
+        foreach ($p in @($peInc, $peLib, $peZlib)) { if (-not (Test-Path $p)) { throw "PhotoEditor dependency missing: $p" } }
+        foreach ($h in $peHeaders) { Copy-Item "$peInc\$h" "$prefix\include\$h" -Force }
+        if (Test-Path "$prefix\include\exiv2") { Remove-Item "$prefix\include\exiv2" -Recurse -Force }
+        Copy-Item "$peInc\exiv2" "$prefix\include\exiv2" -Recurse -Force
+        Remove-Item "$prefix\include\tiffio.hxx" -Force -ErrorAction SilentlyContinue
+    }
 
     # build_deps.ps1 writes absolute prefix= lines; point the copies at the overlay.
     $from = '(?i)' + [regex]::Escape(($basePrefix -replace '\\', '/')) + '(?![-\w])'
@@ -89,7 +86,7 @@ if (-not $SelfContained) {
         $new = ($text -replace $from, $to) -replace $fromBs, $to
         if ($new -ne $text) { Set-Content $pc.FullName $new -NoNewline -Encoding ASCII }
     }
-    Write-Host "overlay prefix: $prefix (exiv2/lcms2/tiff/jpeg/expat/zlib headers from $peInc)"
+    Write-Host "consumer prefix: $prefix (/$Runtime)"
 }
 
 # Upstream glibmmconfig.h defines GLIBMM_DLL for every _MSC_VER build, which
@@ -110,7 +107,7 @@ $env:PKG_CONFIG_PATH   = "$prefix\lib\pkgconfig"
 # cp/libtool, so MSYS2's usr/bin must be on PATH. vcvars already put cl first;
 # pin CC/CXX so the extra PATH entries cannot switch the compiler to gcc.
 # RT's sources use C99 VLAs (e.g. double x[100*nfactor]) which cl rejects with
-# C3863/C2131, so build with clang-cl (/MT, MSVC ABI, VLA allowed as an extension).
+# C3863/C2131, so use clang-cl (MSVC ABI, VLA allowed as an extension).
 $llvm = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin"
 $env:CC  = "$llvm\clang-cl.exe"
 $env:CXX = "$llvm\clang-cl.exe"
@@ -134,19 +131,23 @@ if ($Clean) {
 }
 New-Item -ItemType Directory -Force -Path "$out\lib", "$out\bin", "$out\include", "$out\resource" | Out-Null
 
-Write-Host "=== configure rawengine (MSVC, /MT, static) ==="
+Write-Host "=== configure rawengine (MSVC, /$Runtime, static) ==="
 $cxxflags = "/D_USE_MATH_DEFINES /D_M_X64 /D_AMD64_ /D_WIN64 /DNOMINMAX /EHsc " +
     "/DLIBRAW_BUILDLIB /DCONF_LENSFUN_STATIC /DGLIBMM_STATIC_LIB /DGIOMM_STATIC_LIB " +
     "/DCAIROMM_STATIC_LIB /DPANGOMM_STATIC_LIB /DATKMM_STATIC_LIB " +
     "/DGLIBMM_STATIC_COMPILATION /DGIOMM_STATIC_COMPILATION " +
     "/DCAIROMM_STATIC_COMPILATION /DPANGOMM_STATIC_COMPILATION /DATKMM_STATIC_COMPILATION " +
     "/DXML_STATIC"
+# clang-cl defines _MSC_VER, but requires the dependent 'template' keyword.
+# Select sigc++'s standard operator() spelling without editing cached headers.
+if ($md) { $cxxflags += " /DSIGC_GCC_TEMPLATE_SPECIALIZATION_OPERATOR_OVERLOAD" }
 $args = @(
     "-S", $rt, "-B", $build, "-G", "Ninja",
     "-DCMAKE_BUILD_TYPE=Release",
-    "-DCMAKE_C_COMPILER=clang-cl",
-    "-DCMAKE_CXX_COMPILER=clang-cl",
-    "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+    "-DCMAKE_C_COMPILER=$env:CC",
+    "-DCMAKE_CXX_COMPILER=$env:CXX",
+    "-DCMAKE_MSVC_RUNTIME_LIBRARY=$cmakeRuntime",
+    "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
     "-DCMAKE_PREFIX_PATH=$prefix",
     "-DCMAKE_FIND_ROOT_PATH=$prefix",
     "-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY",
@@ -188,13 +189,19 @@ $args = @(
     # pulls in <windows.h> (glib, gstdio, ...).
     "-DCMAKE_C_FLAGS=/D_M_X64 /D_AMD64_ /D_WIN64 /DNOMINMAX /DXML_STATIC"
 )
+if ($md) {
+    $fmtCache = "$rt\build_win_msvc_static_pe\_deps\fmt-src"
+    if (Test-Path "$fmtCache\CMakeLists.txt") {
+        $args += "-DFETCHCONTENT_SOURCE_DIR_FMT=$fmtCache"
+    }
+}
 & cmake @args
 if ($LASTEXITCODE -ne 0) { throw "configure failed" }
 
 Write-Host "=== build rawengine ==="
 if ($CollectErrors) {
-    $log = Join-Path $PSScriptRoot "build\rt_clangcl_errors.log"
-    & cmake --build $build --parallel -- -k 0 *>&1 | Tee-Object -FilePath $log
+    $log = Join-Path $build "rt_clangcl_errors.log"
+    & cmake --build $build --parallel --target rawengine -- -k 0 *>&1 | Tee-Object -FilePath $log
     Write-Host "full log: $log"
 } else {
     & cmake --build $build --parallel --target rawengine
@@ -214,7 +221,17 @@ $candidates = @(
     "$build\_deps\fmt-build\fmt.lib"
 )
 $inputs = @()
-foreach ($c in $candidates) { if (Test-Path $c) { $inputs += $c } }
+foreach ($c in $candidates) {
+    if (-not (Test-Path $c)) { continue }
+    if ($md -and $c -eq "$build\rtengine\rtengine.lib") {
+        # Both targets compile raw_engine.cc. Keep the public API object from
+        # RawEngine.lib only; never modify the Ninja-produced archive in place.
+        $core = "$build\rtengine_core.lib"
+        & lib /nologo "/out:$core" /remove:CMakeFiles/rtengine.dir/raw_engine.cc.obj $c
+        if ($LASTEXITCODE) { throw "failed to separate rtengine core" }
+        $inputs += $core
+    } else { $inputs += $c }
+}
 # png16.lib / z.lib / expat.lib are build_deps.ps1 copies of libpng16_static.lib,
 # zlibstatic.lib and libexpatMD.lib under the names pkg-config asks for; merging
 # both would put every object in twice.
@@ -239,27 +256,20 @@ foreach ($f in Get-ChildItem "$prefix\lib\*.lib") {
 $inputs = $inputs | Sort-Object -Unique
 if ($inputs.Count -eq 0) { throw "no .lib inputs found under $build" }
 
-# An /MD object asks for MSVCRT via a /DEFAULTLIB directive and references the
-# CRT through __imp_*; the /MT consumer then either fails (__imp_clock,
-# __imp_modf have no static counterpart) or silently mixes two CRTs.
-function Find-MdArchives($paths) {
-    $hits = @()
+function Assert-ReleaseCrt($paths) {
+    $wrong = if ($md) { 'libc(p)?mt|MT_Static' } else { 'msvcp?rt|MD_Dynamic' }
     foreach ($i in $paths) {
-        $hit = & dumpbin /nologo /directives $i |
-            Select-String -Pattern '(?i)/DEFAULTLIB:"?msvcp?rt' | Select-Object -First 1
-        if ($hit) {
-            $hits += "$i  [modified $((Get-Item $i).LastWriteTime.ToString('s'))]  $($hit.Line.Trim())"
+        $directives = & dumpbin /nologo /directives $i
+        if ($LASTEXITCODE) { throw "dumpbin failed: $i" }
+        $bad = $directives -match "(?i)(DEFAULTLIB:`"?|RuntimeLibrary=)($wrong|msvcp?rtd|libc(p)?mtd|M[DT]d_)"
+        if ($bad) { throw "Not Release /$Runtime : $i : $($bad[0])" }
+        if ($md -and -not ($directives -match '(?i)DEFAULTLIB:"?msvcp?rt|RuntimeLibrary=MD_DynamicRelease')) {
+            throw "Missing /MD directives (possible import archive): $i"
         }
     }
-    return $hits
 }
-$mdInputs = Find-MdArchives $inputs
-if ($mdInputs.Count -gt 0) {
-    Write-Host "inputs compiled /MD (dynamic CRT):"
-    foreach ($m in $mdInputs) { Write-Host "  $m" }
-    throw "rebuild the /MD inputs listed above with /MT before merging"
-}
-Write-Host ("merging {0} archive(s), all /MT" -f $inputs.Count)
+Assert-ReleaseCrt $inputs
+Write-Host "merging $($inputs.Count) archive(s), all /$Runtime"
 
 $target = Join-Path $out "lib\libtherapee.lib"
 if (Test-Path $target) { Remove-Item $target -Force }
@@ -293,34 +303,66 @@ if (Test-Path "$build\rtengine\camconst.json") {
 }
 
 # ---------- link check ----------
-# Link (do not run) an /MT consumer to prove the archive is self-contained, or,
-# in the shared mode, closed by exactly ImgDecodec's own third-party libraries.
+# Reference one API per shared archive so even unused libraries are tested.
 $consumerLibs = @()
-if (-not $SelfContained) {
+$probeArgs = @()
+if ($md -and -not $SelfContained) {
+    foreach ($n in $mdShared) {
+        $p = Join-Path "$prefix\lib" $n
+        if (-not (Test-Path $p)) { throw "shared archive missing: $p" }
+        $consumerLibs += $p
+    }
+    Assert-ReleaseCrt $consumerLibs
+    $probeArgs = @('/DPROBE_SHARED', '/DXML_STATIC', "/I$prefix\include")
+} elseif (-not $SelfContained) {
     foreach ($n in $peArchives) {
         $p = "$peLib\$n.lib"
         if (Test-Path $p) { $consumerLibs += $p } else { Write-Host "warning: ImgDecodec archive missing: $p" }
     }
     $consumerLibs += $peZlib
-    $peMd = Find-MdArchives $consumerLibs
-    foreach ($m in $peMd) { Write-Host "warning: ImgDecodec dependency is /MD: $m" }
 }
 $src = Join-Path $build "rawengine_linkcheck.cpp"
 @'
 #include "raw_engine.h"
-int main() { return rte_api_version() > 0 ? 0 : 1; }
+#ifdef PROBE_SHARED
+#include <cstdio>
+#include <exiv2/exiv2.hpp>
+#include <lcms2.h>
+#include <jpeglib.h>
+#include <tiffio.h>
+#include <expat.h>
+#include <zlib.h>
+#endif
+int main() {
+#ifdef PROBE_SHARED
+    jpeg_error_mgr err{};
+    if (!jpeg_std_error(&err) || !TIFFGetVersion() || !XML_ExpatVersion() ||
+        !zlibVersion() || !cmsGetEncodedCMMversion() || !Exiv2::versionNumber()) return 2;
+#endif
+    return rte_api_version() == RTE_API_VERSION ? 0 : 1;
+}
 '@ | Set-Content $src -Encoding ASCII
-& cl /nologo /MT /EHsc /DRAWENGINE_STATIC /source-charset:utf-8 /I"$out\include" $src $target /Fe"$build\rawengine_linkcheck.exe" `
+& cl /nologo "/$Runtime" /O2 /DNDEBUG /std:c++17 /EHsc /DRAWENGINE_STATIC /utf-8 /I"$out\include" @probeArgs `
+    $src $target /Fo"$build\rawengine_linkcheck.obj" /Fe"$build\rawengine_linkcheck.exe" `
     @consumerLibs "$out\lib\libomp.lib" @syslibs
 if ($LASTEXITCODE -ne 0) { throw "consumer link check failed (unresolved symbols above)" }
-Write-Host "consumer link check passed (/MT)"
-# The only DLL the consumer may import beyond the OS is libomp.dll.
+Write-Host "consumer link check passed (/$Runtime)"
 $imports = & dumpbin /nologo /dependents "$build\rawengine_linkcheck.exe" |
     Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
 Write-Host ("linkcheck imports: " + ($imports -join ", "))
+if ($md) {
+    $env:Path = "$out\bin;$env:Path"
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = "$build\rawengine_linkcheck.exe"
+    $info.WorkingDirectory = $build
+    $info.UseShellExecute = $false
+    $probe = [Diagnostics.Process]::Start($info)
+    if (-not $probe.WaitForExit(30000)) { $probe.Kill(); throw "consumer startup timed out" }
+    if ($probe.ExitCode -ne 0) { throw "consumer failed: $($probe.ExitCode)" }
+    Write-Host 'consumer startup and API check passed'
+}
 
 if ($Install) {
-    if ($SelfContained) { throw "-Install ships the ImgDecodec-shared build; drop -SelfContained" }
     # windows/lib/libtherapee.lib is the DLL build's import library; the static
     # engine gets its own tree so both stay usable.
     foreach ($d in @("lib", "bin", "include")) {
@@ -329,13 +371,23 @@ if ($Install) {
     Copy-Item $target "$peRawDir\lib" -Force
     Copy-Item "$out\lib\libomp.lib" "$peRawDir\lib" -Force
     Copy-Item "$out\bin\libomp.dll" "$peRawDir\bin" -Force
-    Copy-Item "$out\include\*" "$peRawDir\include" -Recurse -Force
+    foreach ($h in @('raw_engine.h','rawengine_types.h','raw_engine_error_def.h')) {
+        Copy-Item "$out\include\$h" "$peRawDir\include" -Force
+    }
+    New-Item -ItemType Directory -Force -Path "$peRawDir\include\libraw" | Out-Null
+    Copy-Item "$out\include\libraw\*.h" "$peRawDir\include\libraw" -Force
+    if ($md) {
+        New-Item -ItemType Directory -Force -Path "$peMdDir\lib", "$peMdDir\include" | Out-Null
+        Copy-Item $consumerLibs "$peMdDir\lib" -Force
+        foreach ($h in $peHeaders) { Copy-Item "$prefix\include\$h" "$peMdDir\include" -Force }
+        Copy-Item "$prefix\include\exiv2" "$peMdDir\include" -Recurse -Force
+        Write-Host "installed six /MD archives and headers to $peMdDir"
+    }
     Write-Host "installed to $peRawDir (lib, bin, include)"
-    Write-Host "configure PhotoEditor with -DPHOTOEDITOR_RAWTHERAPEE_STATIC=ON to consume it"
 }
 
 $mb = [math]::Round((Get-Item $target).Length / 1MB, 2)
-Write-Host "=== merged /MT static engine ==="
+Write-Host "=== merged /$Runtime static engine ==="
 Write-Host "  $target ($mb MB)"
 Write-Host "  openmp:    $out\lib\libomp.lib + $out\bin\libomp.dll"
 Write-Host "  headers:   $out\include"

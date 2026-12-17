@@ -1,10 +1,5 @@
 # =============================================================================
-# build_deps.ps1 - build the MSVC /MT static dependency prefix for rawengine.
-#
-# Output: <installer>/msvc-prefix/{include,lib,lib/pkgconfig} - all .lib, /MT.
-# Why: the RT Windows build came from MSYS2 ucrt64 (MinGW) which is /MD-equivalent
-# and cannot be linked into the /MT ImgDecodec.dll. This rebuilds every third-party
-# dependency with VS2022 and the static CRT so a single merged libtherapee.lib works.
+# Build static archives with the Release DLL CRT (/MD), or -Runtime MT.
 #
 # Usage:
 #   powershell -File build_deps.ps1              # build whatever is missing
@@ -12,6 +7,7 @@
 #   powershell -File build_deps.ps1 -List
 # =============================================================================
 param(
+    [ValidateSet('MD','MT')][string]$Runtime = 'MD',
     [string]$Prefix = "",
     [string]$Only  = "",
     [switch]$List,
@@ -21,14 +17,8 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference  = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
 
-$installer = Split-Path $PSScriptRoot -Parent
-if (-not $Prefix) { $Prefix = Join-Path $installer "msvc-prefix" }
+. (Join-Path $PSScriptRoot "msvc_runtime.ps1")
 $dl     = Join-Path $PSScriptRoot "dl"
-$srcdir = Join-Path $PSScriptRoot "src"
-$blddir = Join-Path $PSScriptRoot "build"
-foreach ($d in @($dl, $srcdir, $blddir, $Prefix)) {
-    New-Item -ItemType Directory -Force -Path $d | Out-Null
-}
 $prefixFwd = ($Prefix -replace '\\', '/')
 
 # Recipes in build order. kind: cmake | meson | script
@@ -53,18 +43,21 @@ $recipes = @(
     @{ n="pixman";  kind="meson"; f="pixman-0.44.0.tar.gz";          u="https://www.cairographics.org/releases/pixman-0.44.0.tar.gz";                           a="-Dtests=disabled;-Dmmx=disabled;-Dsse2=disabled" }
     @{ n="cairo";   kind="meson"; f="cairo-1.18.2.tar.xz";           u="https://cairographics.org/releases/cairo-1.18.2.tar.xz";                                a="-Dtests=disabled;-Dsymbol-lookup=disabled;-Dfontconfig=disabled;-Dfreetype=disabled" }
     @{ n="cairomm"; kind="meson"; f="cairomm-1.14.6.tar.xz";        u="https://www.cairographics.org/releases/cairomm-1.14.6.tar.xz";                          a="-Dbuild-examples=false;-Dcpp_args=-DGLIBMM_STATIC_LIB" }
-    @{ n="exiv2";   kind="cmake"; f="exiv2-0.28.5.tar.gz";           u="https://github.com/Exiv2/exiv2/archive/refs/tags/v0.28.5.tar.gz";          a="-DEXIV2_BUILD_SAMPLES=OFF;-DEXIV2_BUILD_EXAMPLES=OFF;-DEXIV2_BUILD_UNIT_TESTS=OFF;-DEXIV2_BUILD_DOC=OFF;-DEXIV2_BUILD_VIDEO=OFF;-DEXIV2_ENABLE_XMP=OFF;-DEXIV2_ENABLE_CURL=OFF;-DEXIV2_ENABLE_BROTLI=OFF;-DEXIV2_ENABLE_INIH=OFF;-DEXIV2_BUILD_SHARED_LIBS=OFF;-DCMAKE_CXX_FLAGS=/MT;-DCMAKE_C_FLAGS=/MT;-DCMAKE_POLICY_DEFAULT_CMP0091=NEW" }
-    @{ n="lensfun"; kind="cmake"; f="lensfun-0.3.4.tar.gz";          u="https://github.com/lensfun/lensfun/archive/refs/tags/v0.3.4.tar.gz";                   a="-DBUILD_STATIC=ON;-DBUILD_SHARED_LIBS=OFF;-DBUILD_TESTS=OFF;-DBUILD_DOC=OFF;-DBUILD_WITH_MSVC_STATIC_RUNTIME=ON;-DCMAKE_POLICY_VERSION_MINIMUM=3.15;-DGLIB2_BASE_DIR=@PREFIX@;-DCMAKE_POLICY_DEFAULT_CMP0091=NEW;-DCMAKE_C_FLAGS=/DPLATFORM_WINDOWS /MT;-DCMAKE_CXX_FLAGS=/DPLATFORM_WINDOWS /MT" }
+    @{ n="exiv2";   kind="cmake"; f="exiv2-0.28.5.tar.gz";           u="https://github.com/Exiv2/exiv2/archive/refs/tags/v0.28.5.tar.gz";          a="-DEXIV2_BUILD_SAMPLES=OFF;-DEXIV2_BUILD_EXAMPLES=OFF;-DEXIV2_BUILD_UNIT_TESTS=OFF;-DEXIV2_BUILD_DOC=OFF;-DEXIV2_BUILD_VIDEO=OFF;-DEXIV2_ENABLE_XMP=OFF;-DEXIV2_ENABLE_CURL=OFF;-DEXIV2_ENABLE_BROTLI=OFF;-DEXIV2_ENABLE_INIH=OFF;-DEXIV2_BUILD_SHARED_LIBS=OFF;-DEXIV2_ENABLE_DYNAMIC_RUNTIME=$md" }
+    @{ n="lensfun"; kind="script"; f="lensfun-0.3.4.tar.gz"; u="https://github.com/lensfun/lensfun/archive/refs/tags/v0.3.4.tar.gz" }
+    @{ n="libraw"; kind="script" }
     # autotools-only: compiled directly with cl/lib by build_iptcdata_msvc.ps1
     @{ n="libiptcdata"; kind="script"; f=""; u=""; a="" }
 )
 
 if ($List) { $recipes | ForEach-Object { "{0,-10} {1}" -f $_.n, $_.kind }; return }
+if ($Only -and $Only -notin $recipes.n) { throw "Unknown recipe: $Only" }
+New-Item -ItemType Directory -Force -Path $dl, $srcdir, $blddir, "$Prefix\lib\pkgconfig" | Out-Null
 
 . (Join-Path $PSScriptRoot "msvc_env.ps1")
 
 # Pin the compiler: a stray CC/CXX (MSYS2 sets CC=gcc in some shells) would make
-# meson build MinGW .a/.so instead of MSVC .lib, silently breaking the /MT goal.
+# meson build MinGW .a/.so instead of MSVC archives.
 $env:CC  = "cl"
 $env:CXX = "cl"
 
@@ -99,6 +92,14 @@ function Get-Src($name, $url, $outfile) {
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
         Write-Host "[$name] extracting"
         tar -xf $arc -C $dest --strip-components=1
+        if ($LASTEXITCODE) { throw "[$name] extraction failed" }
+        if ($md -and $name -eq 'glib') {
+            # Ignore old build files and patched top-level sources; reuse wrap sources only.
+            foreach ($sub in @('packagecache','gvdb','proxy-libintl')) {
+                $cache = "$PSScriptRoot\src\glib\subprojects\$sub"
+                if (Test-Path $cache) { Copy-Item $cache "$dest\subprojects" -Recurse -Force }
+            }
+        }
     }
     return $dest
 }
@@ -114,7 +115,7 @@ function Fix-PcFiles {
             $c = $c -replace [regex]::Escape($bad), ''
         }
         $c = $c -replace "(?<!\S)-l(?=\s|$)", ''
-        Set-Content $_.FullName -Value $c -Encoding ASCII
+        Set-Content $_.FullName -Value $c -NoNewline -Encoding ASCII
     }
 }
 
@@ -126,7 +127,7 @@ function Normalize-Archives {
     # attempt, plus libpng16.a (1.6.43, /MD) and libz.a (1.2.11). Their mirrors
     # png16.lib / z.lib are what cairo.pc's -lpng16 -lz resolve to, so they
     # shadowed the /MT CMake builds of libpng and zlib.
-    foreach ($stale in @("libgirepository-2.0.a", "libintl.a", "libpng16.a", "libz.a")) {
+    foreach ($stale in @("libgirepository-2.0.a", "libpng16.a", "libz.a")) {
         $p = Join-Path "$Prefix\lib" $stale
         if (Test-Path $p) { Remove-Item $p -Force }
     }
@@ -138,7 +139,7 @@ function Normalize-Archives {
         # and merging an import lib leaves every symbol as __imp_*.
         if ((Test-Path $lib) -and (Get-Item $lib).LastWriteTime -ge $a.LastWriteTime) { continue }
         & lib /nologo "/out:$lib" $a.FullName
-        if ($LASTEXITCODE -ne 0) { Write-Warning "could not mirror $($a.Name) to $name.lib" }
+        if ($LASTEXITCODE -ne 0) { throw "could not mirror $($a.Name) to $name.lib" }
     }
     # CMake installs these under names pkg-config does not ask for (cairo.pc wants
     # -lpng16 -lz, expat.pc -lexpat), so keep a copy under the requested name.
@@ -167,25 +168,42 @@ function Build-CMakeDep($r) {
     $s = Get-Src $r.n $r.u $r.f
     $b = Join-Path $blddir $r.n
     Clear-Dir $b
-    Write-Host "=== [$($r.n)] cmake configure (/MT) ==="
+    Write-Host "=== [$($r.n)] cmake configure (/$Runtime) ==="
     $args = @(
         "-S", $s, "-B", $b, "-G", "Ninja",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_INSTALL_PREFIX=$Prefix",
         "-DCMAKE_PREFIX_PATH=$Prefix",
-        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+        "-DCMAKE_MSVC_RUNTIME_LIBRARY=$cmakeRuntime",
         # CMAKE_MSVC_RUNTIME_LIBRARY is ignored unless CMP0091 is NEW, and projects
         # declaring cmake_minimum_required < 3.15 (fftw 3.0, libpng, expat) default
         # it to OLD and silently compile /MD.
         "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
         "-DBUILD_SHARED_LIBS=OFF"
     ) + (Expand-Args $r)
+    if ($r.n -eq 'jpeg') { $args += "-DWITH_CRT_DLL=$md" }
+    if ($r.n -in @('png','tiff','exiv2')) {
+        $args += "-DZLIB_LIBRARY_RELEASE=$prefixFwd/lib/zlibstatic.lib"
+        $args += "-DZLIB_INCLUDE_DIR=$prefixFwd/include"
+    }
     & cmake @args
     if ($LASTEXITCODE -ne 0) { throw "[$($r.n)] configure failed" }
     & cmake --build $b --parallel
     if ($LASTEXITCODE -ne 0) { throw "[$($r.n)] build failed" }
     & cmake --install $b
     if ($LASTEXITCODE -ne 0) { throw "[$($r.n)] install failed" }
+    # Windows CMake installs omit these .pc files. Without them GLib falls
+    # back to zlib-1.2.11 and overwrites both freshly installed zlib headers.
+    if ($r.n -in @('zlib','png')) {
+        $pkg = if ($r.n -eq 'zlib') { 'zlib' } else { 'libpng' }
+        $ver = if ($r.n -eq 'zlib') { '1.3.1' } else { '1.6.44' }
+        $libs = if ($r.n -eq 'zlib') { '-lz' } else { '-lpng16 -lz' }
+        @(
+            "prefix=$prefixFwd", 'libdir=${prefix}/lib', 'includedir=${prefix}/include',
+            "Name: $pkg", "Description: $pkg static", "Version: $ver",
+            ('Libs: -L${libdir} ' + $libs), 'Cflags: -I${includedir}'
+        ) | Set-Content "$Prefix\lib\pkgconfig\$pkg.pc" -Encoding ASCII
+    }
 }
 # A few upstream releases hard-block configurations we need. Patch after extract.
 # meson rejects a UTF-8 BOM, so always write through WriteAllText with no BOM.
@@ -227,8 +245,10 @@ function Patch-Src($name, $s) {
         # gio/giomm/meson.build kept dllimport and left every Glib::Variant call as
         # __imp_*. Make both macros project-wide. Anchor on the *whole* project()
         # call (it spans several lines) and insert after its closing paren.
-        $mc = [regex]::Replace($mc, '(?ms)^project\((.*?)^\)\s*$',
-            ('$0' + "`r`n" + "add_project_arguments('-DGLIBMM_STATIC_LIB', '-DGIOMM_STATIC_LIB', language : 'cpp')  # patched: project-wide static"), 1)
+        if (-not $mc.Contains('patched: project-wide static')) {
+            $mc = [regex]::Replace($mc, '(?ms)^project\((.*?)^\)\s*$',
+                ('$0' + "`r`n" + "add_project_arguments('-DGLIBMM_STATIC_LIB', '-DGIOMM_STATIC_LIB', language : 'cpp')  # patched: project-wide static"), 1)
+        }
         Write-NoBom $m $mc
         Write-Host "[glibmm] patched meson.build: tools/tests dropped"
         # giomm's own targets only pass -DGIOMM_BUILD=1 (gio/giomm/meson.build:216),
@@ -242,20 +262,6 @@ function Patch-Src($name, $s) {
                     "giomm_cpp_flags = [ '-DGIOMM_BUILD=1', '-DGIOMM_STATIC_LIB', '-DGLIBMM_STATIC_LIB' ]  # patched: static")
                 Write-NoBom $gf $gc
                 Write-Host "[glibmm] patched giomm_cpp_flags (static)"
-            }
-        }
-    }
-    if ($name -eq "lensfun") {
-        # cmake_minimum_required(2.8.12) makes CMP0091 OLD, so CMAKE_MSVC_RUNTIME_LIBRARY
-        # is ignored and lensfun stays /MD (its own /MD->/MT rewrite only fires in one
-        # branch). Bumping the minimum is enough to get /MT.
-        $f = Join-Path $s "CMakeLists.txt"
-        if (Test-Path $f) {
-            $c = Get-Content $f -Raw -Encoding UTF8
-            if ($c -match 'CMAKE_MINIMUM_REQUIRED\(VERSION 2\.8\.12') {
-                $c = $c -replace 'CMAKE_MINIMUM_REQUIRED\(VERSION 2\.8\.12 FATAL_ERROR \)', 'CMAKE_MINIMUM_REQUIRED(VERSION 3.15)  # patched: CMP0091 NEW so /MT applies'
-                Write-NoBom $f $c
-                Write-Host "[lensfun] patched cmake_minimum_required -> 3.15"
             }
         }
     }
@@ -295,16 +301,23 @@ g_private_lock_ensure_initialized (void)
     g_thread_abort ((gint) GetLastError (), "InitOnceExecuteOnce");
 }
 "@
-            $tc = $tc.Replace($lockDecl, $lockInit.TrimEnd())
+            # Replace the original init BEFORE inserting the callback, or it
+            # calls ensure recursively while InitOnceExecuteOnce holds the lock.
             $enterLock = "      EnterCriticalSection (&g_private_lock);"
             if (-not $tc.Contains($enterLock)) { throw "[glib] cannot locate GPrivate lock use" }
             $tc = $tc.Replace($enterLock, "      /* Static archive constructors may reach GLib before its CRT constructor. */`r`n      g_private_lock_ensure_initialized ();`r`n$enterLock")
             $initLock = "  InitializeCriticalSection (&g_private_lock);"
             if (-not $tc.Contains($initLock)) { throw "[glib] cannot locate GPrivate lock initialization" }
             $tc = $tc.Replace($initLock, "  g_private_lock_ensure_initialized ();")
-            Write-NoBom $tw $tc
+            $tc = $tc.Replace($lockDecl, $lockInit.TrimEnd())
             Write-Host "[glib] patched lazy GPrivate lock initialization for static archive startup"
         }
+        # Repair sources patched by the old script, too.
+        $tc = $tc -replace '(?s)(g_private_lock_init_once \(PINIT_ONCE [^}]*?)g_private_lock_ensure_initialized \(\);', '$1InitializeCriticalSection (&g_private_lock);'
+        if ($tc -notmatch '(?s)g_private_lock_init_once \(PINIT_ONCE [^}]*InitializeCriticalSection \(&g_private_lock\);') {
+            throw '[glib] invalid GPrivate once callback'
+        }
+        Write-NoBom $tw $tc
 
         # libffi 3.4.x cannot be built for x86_64 with MSVC (its win64.S is
         # AT&T-only and ffi64.c references enum values that X86_WIN64 omits).
@@ -316,6 +329,7 @@ g_private_lock_ensure_initialized (void)
         Write-NoBom $f $c
 
         $g = Join-Path $s "gobject\gclosure.c"
+        if (Select-String -Path $g -SimpleMatch 'libffi unavailable: generic marshalling' -Quiet) { return }
         $lines = Get-Content $g -Encoding UTF8
         # The ffi-dependent block starts at the LAST '#include <ffi.h>' and
         # runs to EOF (g_cclosure_marshal_generic{,_va} and their helpers).
@@ -384,16 +398,16 @@ function Build-MesonDep($r) {
     Patch-Src $r.n $s
     $b = Join-Path $blddir $r.n
     Clear-Dir $b
-    Write-Host "=== [$($r.n)] meson setup (static + /MT) ==="
-    # b_vscrt=mt puts /MT on the cl command line; --default-library static emits only .lib.
+    Write-Host "=== [$($r.n)] meson setup (static + /$Runtime) ==="
     $args = @(
         "setup", $b, $s,
         "--prefix", $prefixFwd,
         "--buildtype", "release",
         "--default-library", "static",
-        "-Db_vscrt=mt",
-        "--wrap-mode", "default"
+        "-Db_vscrt=$($Runtime.ToLowerInvariant())",
+        "--wrap-mode", "nodownload"
     ) + (Expand-Args $r)
+    if ($r.n -eq 'glib') { $args += '--force-fallback-for=pcre2' }
     & $py -m mesonbuild.mesonmain @args
     if ($LASTEXITCODE -ne 0) { throw "[$($r.n)] meson setup failed" }
     & $py -m mesonbuild.mesonmain compile -C $b
@@ -402,12 +416,21 @@ function Build-MesonDep($r) {
     if ($LASTEXITCODE -ne 0) { throw "[$($r.n)] meson install failed" }
 }
 
+# Never infer completion from a substring (e.g. glibmm is not glib).
+# A removed prefix or failed forced rebuild must invalidate the cache.
+$archiveNames = @{
+    zlib='zlibstatic'; jpeg='jpeg-static'; png='libpng16_static'; expat='libexpatMD'
+    libsigcpp='sigc-2.0'; glib='glib-2.0'; glibmm='glibmm-vc143-2.4'
+    pixman='pixman-1'; cairomm='cairomm-vc143-1.0'; libraw='libraw_r'
+}
 $results = @{}
 foreach ($r in $recipes) {
     if ($Only -and $r.n -ne $Only) { continue }
-    $marker = Get-ChildItem "$Prefix\lib" -Filter "*$($r.n)*.lib" -ErrorAction SilentlyContinue |
-        Where-Object { -not $Force }
-    if ($marker -and -not $Force) {
+    $marker = Join-Path $blddir "$($r.n).installed"
+    $archive = $archiveNames[$r.n]
+    if (-not $archive) { $archive = $r.n }
+    $installed = Test-Path "$Prefix\lib\$archive.lib"
+    if (-not $Force -and $installed -and ((-not $md) -or ((Test-Path $marker) -and (Get-Content $marker) -eq $Prefix))) {
         Write-Host "=== [$($r.n)] already installed, skipped ==="
         $results[$r.n] = "SKIP"
         continue
@@ -418,13 +441,20 @@ foreach ($r in $recipes) {
             $results[$r.n] = "SKIP"
             continue
         }
+        Set-Content $marker 'incomplete'
         if ($r.kind -eq "script") {
-            $env:RT_MSVS_PREFIX = $Prefix
-            $script = if ($r.n -eq "libffi") { "build_libffi_msvc.ps1" } else { "build_iptcdata_msvc.ps1" }
-            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $script)
+            if ($r.f) { Get-Src $r.n $r.u $r.f | Out-Null }
+            $script = if ($r.n -eq 'libiptcdata') { 'build_iptcdata_msvc.ps1' } else { "build_$($r.n)_msvc.ps1" }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $script) -Runtime $Runtime -Prefix $Prefix
             if ($LASTEXITCODE -ne 0) { throw "[$($r.n)] script failed" }
         } elseif ($r.kind -eq "meson") { Build-MesonDep $r } else { Build-CMakeDep $r }
         Fix-PcFiles
+        Normalize-Archives
+        if (-not (Test-Path "$Prefix\lib\$archive.lib")) { throw "Expected $archive.lib not installed" }
+        if ($md -and $r.n -eq 'glib' -and -not (Select-String -Path "$Prefix\include\zlib.h" -SimpleMatch '#define ZLIB_VERSION "1.3.1"' -Quiet)) {
+            throw 'GLib replaced the shared zlib headers; rebuild zlib first'
+        }
+        Set-Content $marker $Prefix
         $results[$r.n] = "OK"
     } catch {
         $results[$r.n] = "FAIL: $_"

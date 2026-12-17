@@ -1,16 +1,16 @@
 # The vendored LibRaw is built by RT via autotools (cp/libtoolize/configure),
 # which does not exist outside MSYS2. Its MSVC solution only has a /MD DLL
-# config, so build the static /MT archive from its sources with a generated
+# config, so build the static archive from its sources with a generated
 # CMake project instead.
 #
 # Output: <prefix>/lib/libraw_r.lib + include/libraw + libraw_r.pc
+param([ValidateSet('MD','MT')][string]$Runtime = 'MD', [string]$Prefix = '')
 $ErrorActionPreference = "Stop"
 
 $installer = Split-Path $PSScriptRoot -Parent
-$Prefix = Join-Path $installer "msvc-prefix"
-if ($env:RT_MSVS_PREFIX) { $Prefix = $env:RT_MSVS_PREFIX }
+. (Join-Path $PSScriptRoot 'msvc_runtime.ps1')
 $src = "C:\pack\project\photo\raw\RawTherapee\rtengine\libraw"
-$work = Join-Path $PSScriptRoot "build\libraw-cmake"
+$work = Join-Path $blddir "libraw-cmake"
 New-Item -ItemType Directory -Force -Path "$Prefix\lib\pkgconfig", "$Prefix\include", $work | Out-Null
 
 . (Join-Path $PSScriptRoot "msvc_env.ps1")
@@ -39,7 +39,7 @@ $b = Join-Path $work "build"
 if (Test-Path $b) { Remove-Item $b -Recurse -Force }
 & cmake -S $work -B $b -G Ninja `
     "-DCMAKE_BUILD_TYPE=Release" `
-    "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" `
+    "-DCMAKE_MSVC_RUNTIME_LIBRARY=$cmakeRuntime" `
     "-DCMAKE_INSTALL_PREFIX=$Prefix"
 if ($LASTEXITCODE -ne 0) { throw "libraw configure failed" }
 & cmake --build $b --parallel
