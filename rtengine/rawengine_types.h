@@ -4,7 +4,10 @@
 #include <stddef.h>
 
 #if defined(_WIN32) || defined(_WIN64)
-    #ifdef RAWENGINE_EXPORTS
+    #if defined(RAWENGINE_STATIC)
+        // 静态链接进消费方，没有 DLL 边界，dllimport 会让链接器找不到符号。
+        #define RAWENGINE_API
+    #elif defined(RAWENGINE_EXPORTS)
         #define RAWENGINE_API __declspec(dllexport)
     #else
         #define RAWENGINE_API __declspec(dllimport)

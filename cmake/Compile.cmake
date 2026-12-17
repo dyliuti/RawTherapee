@@ -82,6 +82,9 @@ function(rt_setup_target CXX_TARGET)
     endif()
 
     # list(APPEND COMPILE_OPTS -Wall -Wextra)
+    # The warning/math flags below are GCC/Clang syntax. The MSVC /MT build uses
+    # cl, which rejects them (e.g. /Wuninitialized), so keep only the MSVC set.
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     list(APPEND COMPILE_OPTS
         -Wall -Wuninitialized -Wcast-qual
         -Wno-deprecated-declarations -Wno-unused-result -Wunused-macros
@@ -105,6 +108,7 @@ function(rt_setup_target CXX_TARGET)
     endif()
     if(HAVE_X86_SSE_MATH)
         list(APPEND COMPILE_OPTS -msse2 -mfpmath=sse)
+    endif()
     endif()
 
     target_compile_definitions(${CXX_TARGET} PUBLIC ${COMPILE_DEFS})

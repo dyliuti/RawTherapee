@@ -6,7 +6,14 @@
  *  Created on: 20/nov/2010
  */
 
+#ifdef _MSC_VER
+#include <string.h>
+#ifndef strcasecmp
+#define strcasecmp _stricmp
+#endif
+#else
 #include <strings.h>
+#endif
 #ifdef _WIN32
 #include <winsock2.h>
 #else

@@ -78,7 +78,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#ifdef _MSC_VER
+#include <string.h>
+#else
 #include <strings.h>
+#endif
 #include <sys/types.h>
 
 #if defined(DJGPP) || defined(__MINGW32__)

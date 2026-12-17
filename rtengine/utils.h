@@ -18,6 +18,18 @@
  */
 #pragma once
 
+// MSVC has no POSIX ssize_t; several rtengine headers rely on it.
+#ifndef _RT_SSIZE_T_DEFINED
+#define _RT_SSIZE_T_DEFINED
+#ifdef _MSC_VER
+#include <BaseTsd.h>
+#include <io.h>
+typedef SSIZE_T ssize_t;
+#ifndef strcasecmp
+#define strcasecmp _stricmp
+#endif
+#endif
+#endif
 #include <functional>
 #include <vector>
 

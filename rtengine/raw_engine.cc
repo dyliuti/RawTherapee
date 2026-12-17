@@ -6,6 +6,7 @@
 #include "working_image_session.h"
 #include "simpleprocess_geometry.h"
 #include "rawperf.h"
+#include "raw_omp_trace.h"
 #include "rte_mem_census.h" // [MemCensus] 临时内存定位探针，定位完移除
 
 
@@ -3807,6 +3808,13 @@ static void apply_scene_linear_params(const DecodeCtx& c, rtengine::procparams::
 }
 
 // 解码实现：decode/session 共用加载、规则、镜头、去马赛克和 job 装配。
+#ifdef _WIN32
+extern "C" void rte_set_omp_log_callback(rawomp::Sink callback)
+{
+    rawomp::sink().store(callback);
+}
+#endif
+
 static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
                                  const rte_lens_options* lens_params, int demosaic, int force_raw,
                                  void** buffer, int* length, int* width, int* height,
@@ -3825,6 +3833,7 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
     Glib::ustring inputFile(fname_to_utf8(filename));
 
     const std::string perf_file = inputFile.raw();
+    rawomp::trace(session ? "session" : "decode", perf_file.c_str());
     const auto perf_total_start = rawperf::Clock::now();
     // 解码各阶段耗时（毫秒），用于在 Android logcat 汇总一行，诊断 OMP 是否生效/热点在哪。
     double dbg_ms_load = 0, dbg_ms_rules = 0, dbg_ms_process = 0, dbg_ms_torgba = 0;

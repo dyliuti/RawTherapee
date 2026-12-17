@@ -10,6 +10,9 @@ extern "C"
 
 // 当前导出 API 版本，与 RTE_API_VERSION 一致。
 int RAWENGINE_API rte_api_version(void);
+#if defined(_WIN32) && defined(RAWENGINE_STATIC)
+void rte_set_omp_log_callback(void (*callback)(const char*));
+#endif
 
 // Session ABI capability. Existing libraries may not export this symbol;
 // optional consumers must resolve it before enabling the Session path.

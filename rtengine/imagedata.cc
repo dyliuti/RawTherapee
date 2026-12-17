@@ -22,7 +22,11 @@
 #include <regex>
 #include <sstream>
 
+#ifdef _MSC_VER
+#include <string.h>
+#else
 #include <strings.h>
+#endif
 #include <time.h>
 #include <tiff.h>
 #include <glib/gstdio.h>

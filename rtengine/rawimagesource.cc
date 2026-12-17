@@ -42,6 +42,7 @@
 #include "rawimage.h"
 #include "rawimagesource_i.h"
 #include "rawimagesource.h"
+#include "raw_omp_trace.h"
 #include "rescale.h"
 #include "rt_math.h"
 #include "rtengine.h"
@@ -958,6 +959,8 @@ void RawImageSource::getImage(const ColorTemp &ctemp, int tran, Imagefloat* imag
 #ifdef _OPENMP
     #pragma omp parallel if(!d1x)       // omp disabled for D1x to avoid race conditions (see Issue 1088 http://code.google.com/p/rawtherapee/issues/detail?id=1088)
     {
+        #pragma omp master
+        { rawomp::trace("getImage", fileName.c_str(), omp_get_num_threads()); }
 #endif
         // render the requested image part
         float line_red[imwidth] ALIGNED16;
@@ -3479,6 +3482,10 @@ void RawImageSource::scaleColors(int winx, int winy, int winw, int winh, const R
         #pragma omp parallel
 #endif
         {
+#ifdef _OPENMP
+            #pragma omp master
+            { rawomp::trace("scaleColors", fileName.c_str(), omp_get_num_threads()); }
+#endif
             float tmpchmax[3];
             tmpchmax[0] = tmpchmax[1] = tmpchmax[2] = 0.0f;
 #ifdef _OPENMP

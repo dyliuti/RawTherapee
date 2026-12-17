@@ -859,7 +859,11 @@ inline void crxFillBuffer(CrxBitstream* bitStrm)
 
 inline int crxBitstreamGetZeros(CrxBitstream* bitStrm)
 {
+#if !defined (_WIN32) || (defined (__GNUC__) && !defined (__INTRINSIC_SPECIAL__BitScanReverse))
     std::uint32_t nonZeroBit = 0;
+#else
+    unsigned long nonZeroBit = 0;
+#endif
     std::uint64_t nextData = 0;
     std::int32_t result = 0;
 

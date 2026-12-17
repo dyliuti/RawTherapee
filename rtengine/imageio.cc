@@ -1,3 +1,7 @@
+// _RT_IO_H_PATCHED
+#ifdef _MSC_VER
+#include <io.h>
+#endif
 /*
  *  This file is part of RawTherapee.
  *

@@ -254,7 +254,12 @@ function(rt_check_lensfun_has_load_directory)
             find_library(_l ${l})
         endif()
         message(STATUS " Found ${_l}")
-        list(APPEND CMAKE_REQUIRED_LIBRARIES ${_l})
+        # A static pkg-config chain also lists system libraries (ws2_32, winmm,
+        # dnsapi, ...). Those are not in LENSFUN_LIBRARY_DIRS, so find_library
+        # yields _l-NOTFOUND; appending it would make CMake look for a "_l" target.
+        if(_l)
+            list(APPEND CMAKE_REQUIRED_LIBRARIES ${_l})
+        endif()
     endforeach()
 
     check_cxx_source_compiles(

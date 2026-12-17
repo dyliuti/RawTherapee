@@ -372,11 +372,20 @@ target_include_directories(rawengine PRIVATE
 if(NOT WITH_SYSTEM_LIBRAW)
     target_include_directories(rawengine PRIVATE "${CMAKE_SOURCE_DIR}/rtengine/libraw")
 endif()
-# Define RAWENGINE_EXPORTS so RAWENGINE_API → __declspec(dllexport) for this target
-target_compile_definitions(rawengine PRIVATE
-    RAWENGINE_EXPORTS
-    "RAWENGINE_VERSION_STRING=\"${RAWENGINE_VERSION}\""
-)
+# Define RAWENGINE_EXPORTS so RAWENGINE_API → __declspec(dllexport) for this target.
+# RAWENGINE_STATIC instead blanks the macro (no DLL boundary) and is propagated to
+# consumers so they never emit __declspec(dllimport) against a static archive.
+if(RAWENGINE_STATIC)
+    target_compile_definitions(rawengine PUBLIC
+        RAWENGINE_STATIC
+        "RAWENGINE_VERSION_STRING=\"${RAWENGINE_VERSION}\""
+    )
+else()
+    target_compile_definitions(rawengine PRIVATE
+        RAWENGINE_EXPORTS
+        "RAWENGINE_VERSION_STRING=\"${RAWENGINE_VERSION}\""
+    )
+endif()
 if(RAWENGINE_STATIC)
     set_target_properties(rawengine PROPERTIES
         OUTPUT_NAME "RawEngine"
