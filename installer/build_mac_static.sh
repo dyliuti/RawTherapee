@@ -16,21 +16,26 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RT_DIR="$(dirname "$SCRIPT_DIR")"
-BUILD_DIR="$RT_DIR/build_mac_static"
 OUTPUT_DIR="$SCRIPT_DIR/output_mac_static"
-ARCH="arm64"
+ARCH="${MAC_ARCH:-arm64}"
 DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
 JOBS="${JOBS:-$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)}"
-DEPS_PREFIX="${MAC_DEPS_ROOT:-$SCRIPT_DIR/output_mac_deps}/macos-arm64"
 RAWENGINE_INSTALL_DIR="${RAWENGINE_INSTALL_DIR:-}"
 DO_CLEAN=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --clean) DO_CLEAN=1; shift ;;
+        --arch) ARCH="$2"; shift 2 ;;
         *) echo "[ERROR] Unknown option: $1"; exit 1 ;;
     esac
 done
+case "$ARCH" in
+    arm64|x86_64) ;;
+    *) echo "[ERROR] Unsupported arch: $ARCH (use arm64 or x86_64)"; exit 1 ;;
+esac
+BUILD_DIR="$RT_DIR/build_mac_static_$ARCH"
+DEPS_PREFIX="${MAC_DEPS_ROOT:-$SCRIPT_DIR/output_mac_deps}/macos-$ARCH"
 
 for tool in cmake ninja libtool xcrun; do
     command -v "$tool" >/dev/null 2>&1 || { echo "[ERROR] missing tool: $tool"; exit 1; }
@@ -63,14 +68,9 @@ if [[ -f "$DEPS_PREFIX/lib/libomp.a" && -f "$DEPS_PREFIX/include/omp.h" ]]; then
 fi
 
 echo "[cmake] Configuring native macOS $ARCH static engine"
-# lunasvg 用 FetchContent 从 github 拉源码；离线/网络不稳时复用已预取的源码树（优先 iOS 构建里的），
-# 避免 git clone 失败。可用 LUNASVG_SRC 覆盖。
-LUNASVG_ARGS=()
-LUNASVG_SRC="${LUNASVG_SRC:-$RT_DIR/build_ios/ios-arm64/_deps/lunasvg-src}"
-if [[ -d "$LUNASVG_SRC" ]]; then
-    echo "[cmake] Using prefetched lunasvg: $LUNASVG_SRC"
-    LUNASVG_ARGS=(-DFETCHCONTENT_SOURCE_DIR_LUNASVG="$LUNASVG_SRC")
-fi
+# RAWENGINE_ONLY removes svgrender.cc, so the raw engine needs no SVG backend
+# (and no librsvg/lunasvg FetchContent). Keep the default SVG_BACKEND=librsvg;
+# Dependencies.cmake skips SVG entirely under RAWENGINE_ONLY.
 PKG_CONFIG_PATH= \
 PKG_CONFIG_LIBDIR="$DEPS_PREFIX/lib/pkgconfig:$DEPS_PREFIX/share/pkgconfig" \
 cmake -S "$RT_DIR" -B "$BUILD_DIR" -G Ninja \
@@ -85,11 +85,9 @@ cmake -S "$RT_DIR" -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
     -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
     -DFETCHCONTENT_SOURCE_DIR_FMT="$DEPS_PREFIX/share/rawengine/fmt-src" \
-    "${LUNASVG_ARGS[@]}" \
     -DRAWENGINE_ONLY=ON \
     -DRAWENGINE_STATIC=ON \
     -DWITH_JXL=OFF \
-    -DSVG_BACKEND=lunasvg \
     -DWITH_SYSTEM_LIBRAW=OFF \
     "${OMP_ARGS[@]}"
 cmake --build "$BUILD_DIR" -j"$JOBS" --target rawengine

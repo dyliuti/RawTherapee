@@ -21,15 +21,20 @@ BUILD_ROOT="$WORK_ROOT/build"
 OUTPUT_ROOT="${MAC_DEPS_ROOT:-$SCRIPT_DIR/output_mac_deps}"
 DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
 JOBS="${JOBS:-$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)}"
-SLICE="macos-arm64"
+TARGET_ARCH="${MAC_ARCH:-arm64}"
 DO_CLEAN=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --clean) DO_CLEAN=1; shift ;;
+        --arch) TARGET_ARCH="$2"; shift 2 ;;
         *) echo "[ERROR] Unknown option: $1"; exit 1 ;;
     esac
 done
+case "$TARGET_ARCH" in
+    arm64|x86_64) ;;
+    *) echo "[ERROR] Unsupported arch: $TARGET_ARCH (use arm64 or x86_64)"; exit 1 ;;
+esac
 
 for tool in cmake ninja pkg-config curl tar xcrun make python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -42,7 +47,9 @@ done
 mkdir -p "$SOURCE_ROOT" "$DOWNLOAD_ROOT" "$BUILD_ROOT" "$OUTPUT_ROOT"
 
 if ! command -v meson >/dev/null 2>&1; then
-    MESON_VENV="$WORK_ROOT/meson-venv"
+    # Arch-specific venv: an arm64 venv can't run under `arch -x86_64` (Rosetta)
+    # and vice versa, so keep one per target arch.
+    MESON_VENV="$WORK_ROOT/meson-venv-$TARGET_ARCH"
     if [[ ! -x "$MESON_VENV/bin/meson" ]]; then
         echo "[bootstrap] meson"
         python3 -m venv "$MESON_VENV"
@@ -117,8 +124,9 @@ prepare_sources() {
     fetch_source fmt "$FMT_URL"
 }
 
-# ---- native macOS arm64 toolchain + flags ----
-ARCH="arm64"
+# ---- native macOS toolchain + flags (arm64 or x86_64 under Rosetta) ----
+ARCH="$TARGET_ARCH"
+SLICE="macos-$ARCH"
 PREFIX="$OUTPUT_ROOT/$SLICE"
 SLICE_BUILD_ROOT="$BUILD_ROOT/$SLICE"
 SYSROOT="$(xcrun --sdk macosx --show-sdk-path)"

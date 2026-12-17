@@ -35,6 +35,14 @@ if(APPLE AND CMAKE_OSX_ARCHITECTURES)
         string(APPEND LIBRAW_CXX_FLAGS " -arch ${arch}")
         string(APPEND LIBRAW_C_FLAGS " -arch ${arch}")
     endforeach()
+    # macOS (non-iOS): the C_FLAGS/CXX_FLAGS vars don't carry CMAKE_C/CXX_FLAGS'
+    # -mmacosx-version-min, so LibRaw otherwise defaults to the SDK minimum and
+    # drags the deployment target up (e.g. 12.0 -> 26.0). iOS sets its own
+    # -miphoneos-version-min below.
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        string(APPEND LIBRAW_CXX_FLAGS " -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        string(APPEND LIBRAW_C_FLAGS " -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
 endif()
 # Let the configure script handle OpenMP flags.
 string(REPLACE "${OpenMP_CXX_FLAGS}" "" LIBRAW_CXX_FLAGS "${LIBRAW_CXX_FLAGS}")
