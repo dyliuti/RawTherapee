@@ -3490,8 +3490,22 @@ static int rawengine_init_impl(const char* explicit_resource_path) {
         argv0 = exePath;
 #else
     if (!has_explicit_path) {
-        if (Glib::path_is_absolute(DATA_SEARCH_PATH)) argv0 = DATA_SEARCH_PATH;
-        else argv0 = Glib::build_filename(exePath, DATA_SEARCH_PATH);
+        if (Glib::path_is_absolute(DATA_SEARCH_PATH)) {
+            argv0 = DATA_SEARCH_PATH;
+        } else {
+            argv0 = Glib::build_filename(exePath, DATA_SEARCH_PATH);
+            // 嵌入式应用可能把资源根直接部署在可执行文件同目录（PhotoEditor
+            // Windows 即如此），而 DATA_SEARCH_PATH 仍沿用 bundle 的 ../Resources。
+            // 配置路径没有资源根时回退到可执行文件目录，避免 DCP/ICC/lensfun 全找不到。
+            const auto hasResourceRoot = [](const Glib::ustring& path) {
+                return Glib::file_test(Glib::build_filename(path, "profiles"), Glib::FILE_TEST_IS_DIR)
+                    || Glib::file_test(Glib::build_filename(path, "iccprofiles"), Glib::FILE_TEST_IS_DIR)
+                    || Glib::file_test(Glib::build_filename(path, "dcpprofiles"), Glib::FILE_TEST_IS_DIR);
+            };
+            if (!hasResourceRoot(argv0) && hasResourceRoot(exePath)) {
+                argv0 = exePath;
+            }
+        }
     }
 #endif
 
