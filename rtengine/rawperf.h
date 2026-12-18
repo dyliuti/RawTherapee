@@ -102,8 +102,9 @@ inline void log_info(const std::string& file, const char* stage, const std::stri
 class Timer
 {
 public:
-    Timer(std::string file, const char* stage)
-        : _file(std::move(file)), _stage(stage), _start(Clock::now()), _stopped(false)
+    Timer(const std::string& file, const char* stage)
+        : _file(enabled() ? file : std::string()), _stage(stage),
+          _start(enabled() ? Clock::now() : Clock::time_point{}), _stopped(!enabled())
     {
     }
 
@@ -123,7 +124,7 @@ public:
 
     double elapsed_ms() const
     {
-        return ms_since(_start);
+        return enabled() ? ms_since(_start) : 0.0;
     }
 
     Timer(const Timer&) = delete;

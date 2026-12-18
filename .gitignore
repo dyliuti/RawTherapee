@@ -64,6 +64,9 @@ installer/msvc-prefix/
 installer/msvc-prefix-md/
 installer/msvc-prefix-pe/
 installer/msvc-prefix-pe-md/
+build_mac_static_x86-64/
+build_mac_static_x86_64/
+build_mac_static_arm64/
 
 rtdata/rawtherapee.desktop
 rtengine/librtengine.a

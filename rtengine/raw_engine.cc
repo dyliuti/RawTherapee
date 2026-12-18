@@ -3940,6 +3940,8 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
     // 预览可按需选快速算法(如 RCD)压 process 耗时；仅作用于 Bayer，X-Trans 走 xtranssensor.method 不受影响。
     apply_demosaic_override(currentParams, demosaic, perf_file);
 
+    rawperf::Timer geometry_timer(perf_file, "session_geometry_setup");
+
     // 解码时顺手返回 native 帧尺寸（方向旋转/翻转后、fallback 裁切与预览缩放前），
     // 调用方无需为“原始尺寸”再读一次文件做 metadata 查询。
     if (native_width) *native_width = 0;
@@ -4063,6 +4065,7 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
         session->crop_from_fallback = fallback_decision;
     }
     job = rtengine::ProcessingJob::create(ii, currentParams, fast_export);
+    geometry_timer.stop();
     if (!job) {
         errors++; 
         std::cerr << "Error creating processing for: " << inputFile << std::endl;
@@ -4070,6 +4073,7 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
     }
 
     if (session) {
+        rawperf::Timer t(perf_file, "session_prepare");
         // create consumes the job on ALL paths, including exceptions/failure.
         // Source sessions keep their demosaiced data (flush=false) so absolute
         // white balance can re-render at a target white via
@@ -4392,7 +4396,11 @@ static int rawengine_session_open(const char* filename,
     *out = nullptr;
     if (!filename || !*filename) return -1;
     try {
+        const std::string perf_file = rawperf::enabled() ? filename : "";
+        rawperf::Timer total(perf_file, "session_open");
+        rawperf::Timer wait(perf_file, "session_lock_wait");
         std::lock_guard<std::recursive_mutex> lock(rawengine_mutex());
+        wait.stop();
         const int validation = rawengine_validate_source_options(options);
         if (validation) return validation;
         if (!rtengine::settings) return -2; // init must precede open

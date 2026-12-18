@@ -233,6 +233,7 @@ public:
     }
 
     const Imagefloat* session_image() const { return baseImg; }
+    std::string session_perf_name() const { return rawperf::enabled() ? perf_name() : std::string(); }
     raw_noise::Model session_noise_model() const { return sessionNoiseModel; }
     WorkingImageSessionGeometry session_geometry() const
     {
@@ -3153,6 +3154,7 @@ static WorkingImageSession* createSession(
             errorCode = WORKING_IMAGE_PROCESSING_FAILED;
             return nullptr;
         }
+        rawperf::Timer t(session->processor->session_perf_name(), "session_pack_rgb");
         session->linearRGB.resize(w * h * 3);
         for (int y = 0; y < session->height; ++y) {
             for (int x = 0; x < session->width; ++x) {

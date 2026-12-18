@@ -1,5 +1,48 @@
 # 原生 arm64 Session API smoke test
 
+## RAW 会话冷打开 A/B
+
+在已配置为 `RAWENGINE_ONLY` 的 macOS Release 构建目录运行。只构建独立探针，
+不安装或同步到 PhotoEditor；下面的依赖路径是现有静态构建的示例：
+
+```sh
+build="$PWD/build_mac_static_arm64"
+deps="$PWD/installer/output_mac_deps/macos-arm64"
+probe="$build/rtengine/rte_cold_open_probe"
+export PKG_CONFIG_PATH=
+export PKG_CONFIG_LIBDIR="$deps/lib/pkgconfig:$deps/share/pkgconfig"
+
+cmake -S . -B "$build" -DBUILD_RTE_COLD_OPEN_PROBE=ON \
+  -DRAWENGINE_LIBRAW_CONFIG_OPTIMIZATION=OFF &&
+cmake --build "$build" --target rte_cold_open_probe -j 6 &&
+cp "$probe" "${probe}_baseline" &&
+cmake -S . -B "$build" -DBUILD_RTE_COLD_OPEN_PROBE=ON \
+  -DRAWENGINE_LIBRAW_CONFIG_OPTIMIZATION=ON &&
+cmake --build "$build" --target rte_cold_open_probe -j 6 &&
+python3 tests/rte_cold_open_bench.py "$probe" installer/output_mac_static/resource \
+  "$HOME/Pictures/DSC07759.ARW" "$HOME/Pictures/8P1A8700.CR2" \
+  --scales 4k --rounds 5 --baseline "${probe}_baseline" --verify \
+  --csv "$build/raw_cold_open_pictures_ab.csv"
+```
+
+每个计时样本是新进程，A/B 交替，不清 OS 页缓存。`open_ms` 不包含引擎初始化、
+后续渲染或 Qt 显示。需要追踪单次运行时，用 `RAWENGINE_PERF=1` 开启阶段日志；
+`load` 包含 `identify`、`unpack` 等子项，不能重复相加。文件映射后的按需缺页也可能计入解包。
+`--verify` 另外运行检查，比较原白点和改白点的整帧线性 RGB、RGBA 字节指纹及尺寸。
+
+Apple M2、RCD、4K，同一解码链路只补上 bundled LibRaw 的 Release `-O3`：
+
+| 样片 | 会话打开 P50/P95，前 → 后（ms） | 解包 P50，前 → 后（ms） |
+| --- | ---: | ---: |
+| DSC07759.ARW | 2475.4/2730.8 → 1534.5/1994.4 | 1252.4 → 414.3 |
+| 8P1A8700.CR2 | 1892.8/2035.2 → 1229.8/1363.3 | 885.7 → 312.8 |
+
+两张图的 4K 输出指纹均一致。另用工作区 Sony ARW 和 Canon CR2，做了 4K/3K/2K 共
+60 次计时打开，六组的整帧指纹均一致。优化后仍先做全尺寸预处理、RCD 和 `get_image`，
+再裁切／缩放，降低预览尺寸绕不过上游。独占探针没有可观锁等待；解包、预处理和 RCD
+存在数据依赖，不适合直接跨阶段并行。下一步可单独验证能否减少全幅 `get_image` 到
+缩放之间的中间写入，但要先保住原有裁切、采样边界和整帧指纹。
+
 ## V5 reference working-noise 工程映射
 
 新增独立 `rte_raw_session_get_reference_noise_model`，Session ABI=5、reference

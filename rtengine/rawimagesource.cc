@@ -42,6 +42,7 @@
 #include "rawimage.h"
 #include "rawimagesource_i.h"
 #include "rawimagesource.h"
+#include "rawperf.h"
 #include "raw_omp_trace.h"
 #include "rescale.h"
 #include "rt_math.h"
@@ -2018,6 +2019,7 @@ int RawImageSource::load(const Glib::ustring &fname, bool firstFrameOnly)
     rawDataBuffer.resize(riFrames.size() - 1);
 
     if (!errCode) {
+        rawperf::Timer t(fname.raw(), "raw_pack_planes");
         for (unsigned int i = 0; i < numFrames; ++i) {
             riFrames[i]->compress_image(i);
         }
@@ -2129,9 +2131,10 @@ int RawImageSource::load(const Glib::ustring &fname, bool firstFrameOnly)
 
 
     // Load complete Exif information
-    idata = new FramesData(fname); // TODO: std::unique_ptr<>
-    idata->setDCRawFrameCount(numFrames);
     {
+        rawperf::Timer t(fname.raw(), "raw_metadata");
+        idata = new FramesData(fname); // TODO: std::unique_ptr<>
+        idata->setDCRawFrameCount(numFrames);
         int ww, hh;
         getFullSize(ww, hh);
         idata->setDimensions(ww, hh);

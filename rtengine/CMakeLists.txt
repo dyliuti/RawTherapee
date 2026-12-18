@@ -423,6 +423,27 @@ endif()
 target_link_libraries(rawengine PRIVATE rtengine)
 install(TARGETS rawengine DESTINATION "${BINDIR}")
 
+option(BUILD_RTE_COLD_OPEN_PROBE "Build the standalone RAW source cold-open probe" OFF)
+if(BUILD_RTE_COLD_OPEN_PROBE)
+    add_executable(rte_cold_open_probe ../tests/rte_cold_open_probe.cpp)
+    target_include_directories(rte_cold_open_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(rte_cold_open_probe PRIVATE cxx_std_17)
+    target_link_libraries(rte_cold_open_probe PRIVATE rawengine)
+    if(RAWENGINE_STATIC AND RAWENGINE_ONLY AND APPLE)
+        find_library(RTE_PROBE_GLIB_ARCHIVE NAMES libglib-2.0.a)
+        find_library(RTE_PROBE_GOBJECT_ARCHIVE NAMES libgobject-2.0.a)
+        if(RTE_PROBE_GLIB_ARCHIVE AND RTE_PROBE_GOBJECT_ARCHIVE)
+            # As in the macOS archive packager: run GLib/GObject initializers
+            # before rawengine's C++ globals. Applies only to the probe.
+            target_link_options(rte_cold_open_probe PRIVATE
+                "LINKER:-force_load,${RTE_PROBE_GLIB_ARCHIVE}"
+                "LINKER:-force_load,${RTE_PROBE_GOBJECT_ARCHIVE}")
+            get_filename_component(_probe_dep_lib_dir "${RTE_PROBE_GLIB_ARCHIVE}" DIRECTORY)
+            target_link_directories(rte_cold_open_probe PRIVATE "${_probe_dep_lib_dir}")
+        endif()
+    endif()
+endif()
+
 option(BUILD_CAMERA_NOISE_PROFILES_TEST "Build standalone reference camera noise tests" OFF)
 if(BUILD_CAMERA_NOISE_PROFILES_TEST)
     enable_testing()

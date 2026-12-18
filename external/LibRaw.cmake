@@ -30,6 +30,32 @@ add_custom_target(
 set(CONFIGURE_FLAGS "--disable-examples")
 set(LIBRAW_CXX_FLAGS "${CXX_FLAGS} -std=gnu++11 -Wno-error=unknown-pragmas")
 set(LIBRAW_C_FLAGS "${C_FLAGS}")
+set(LIBRAW_MAKE_COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/LibRaw-make.sh")
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND RAWENGINE_ONLY AND CMAKE_BUILD_TYPE)
+    option(RAWENGINE_LIBRAW_CONFIG_OPTIMIZATION "Use CMake configuration optimization for bundled macOS LibRaw" ON)
+    if(RAWENGINE_LIBRAW_CONFIG_OPTIMIZATION)
+        # Passing CFLAGS/CXXFLAGS to configure suppresses its default -O2.
+        # Forward the active CMake optimization flags, not unrelated flags
+        # such as -DNDEBUG or the rest of RawTherapee's compiler policy.
+        string(TOUPPER "${CMAKE_BUILD_TYPE}" _libraw_config)
+        foreach(_lang C CXX)
+            separate_arguments(_libraw_config_flags UNIX_COMMAND "${CMAKE_${_lang}_FLAGS_${_libraw_config}}")
+            foreach(_flag IN LISTS _libraw_config_flags)
+                if(_flag MATCHES "^-O([0-3sgz])?$")
+                    string(APPEND LIBRAW_${_lang}_FLAGS " ${_flag}")
+                endif()
+            endforeach()
+        endforeach()
+    endif()
+    set(_libraw_flags_stamp "${LIBRAW_DIR}/.rt-compiler-flags")
+    set(_libraw_old_flags "")
+    if(EXISTS "${_libraw_flags_stamp}")
+        file(READ "${_libraw_flags_stamp}" _libraw_old_flags)
+    endif()
+    if(EXISTS "${LIBRAW_DIR}/Makefile")
+        set(_libraw_had_makefile TRUE)
+    endif()
+endif()
 if(APPLE AND CMAKE_OSX_ARCHITECTURES)
     foreach(arch ${CMAKE_OSX_ARCHITECTURES})
         string(APPEND LIBRAW_CXX_FLAGS " -arch ${arch}")
@@ -127,6 +153,25 @@ if(PROCESS_RESULT AND NOT PROCESS_RESULT EQUAL 0)
     message(FATAL_ERROR "LibRaw configure failed")
 endif()
 
+if(DEFINED _libraw_flags_stamp)
+    string(SHA256 _libraw_new_flags "${LIBRAW_C_FLAGS}\n${LIBRAW_CXX_FLAGS}")
+    if(NOT _libraw_new_flags STREQUAL _libraw_old_flags)
+        # Autotools make does not invalidate .lo files when only flags change.
+        if(_libraw_had_makefile)
+            execute_process(
+                COMMAND "${CMAKE_COMMAND}" -E env --unset=MFLAGS --unset=MAKEFLAGS
+                    "${SHELL}" "${LIBRAW_MAKE_COMMAND}" "${CMAKE_MAKE_PROGRAM}" 1 clean
+                WORKING_DIRECTORY "${LIBRAW_DIR}"
+                RESULT_VARIABLE PROCESS_RESULT
+            )
+            if(NOT PROCESS_RESULT EQUAL 0)
+                message(FATAL_ERROR "Could not clean LibRaw after its compiler flags changed")
+            endif()
+        endif()
+        file(WRITE "${_libraw_flags_stamp}" "${_libraw_new_flags}")
+    endif()
+endif()
+
 # Build flags.
 set(LIBRAW_MAKE_FLAGS "")
 # Set number of jobs equal to logical processors count.
@@ -169,8 +214,6 @@ string(STRIP "${LOGICAL_PROCESSORS}" LOGICAL_PROCESSORS)
 # Work around this cmake bug by using a shell helper script instead,
 # which parses the make's name and the number of processors we pass it,
 # and passes remaining flags through (we don't have any at the moment):
-set(LIBRAW_MAKE_COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/LibRaw-make.sh")
-
 # Build commands.
 add_custom_command(
     OUTPUT "${LIBRAW_PHANTOM_FILE}"

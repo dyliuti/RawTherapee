@@ -25,6 +25,7 @@
 
 #include "image8.h"
 #include "rawimage.h"
+#include "rawperf.h"
 #include "settings.h"
 #include "camconst.h"
 #include "utils.h"
@@ -597,7 +598,8 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
     oprof = nullptr;
 
     if (!ifp) {
-        ifp = gfopen(ifname);   // Maps to either file map or direct fopen
+        rawperf::Timer t(filename.raw(), "raw_file_open");
+        ifp = gfopen(ifname);   // mmap (faults may occur later) or buffered read
     } else  {
         fseek(ifp, 0, SEEK_SET);
     }
@@ -629,6 +631,7 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
             return LIBRAW_SUCCESS;
         }
 
+        rawperf::Timer t(filename.raw(), "raw_identify");
         libraw->imgdata.params.use_camera_wb = 1;
         libraw->imgdata.rawparams.shot_select = shot_select;
 
@@ -849,6 +852,7 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
     }
 
     if (decoder == Decoder::DCRAW) {
+        rawperf::Timer t(filename.raw(), "raw_identify");
         identify();
         const MakeModel normalized_make_model = normalize_make_model({make, model});
         normalized_make = normalized_make_model.make;
@@ -921,6 +925,7 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
         iwidth  = width;
 
         if (decoder == Decoder::DCRAW) {
+            rawperf::Timer t(filename.raw(), "raw_unpack_dcraw");
             if (filters || colors == 1) {
                 raw_image = (ushort *) calloc ((static_cast<unsigned int>(raw_height) + 7u) * static_cast<unsigned int>(raw_width), 2);
                 merror(raw_image, "main()");
@@ -948,13 +953,19 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
             libraw->imgdata.rawparams.shot_select = shot_select;
             libraw->imgdata.rawparams.options &= ~LIBRAW_RAWOPTIONS_CONVERTFLOAT_TO_INT;
 
-            int err = libraw->open_buffer(ifp->data, ifp->size);
+            int err;
+            {
+                rawperf::Timer t(filename.raw(), "raw_identify");
+                err = libraw->open_buffer(ifp->data, ifp->size);
+            }
             if (err) {
                 return err;
             }
             {
 #ifdef LIBRAW_USE_OPENMP
+                rawperf::Timer wait(filename.raw(), "libraw_lock_wait");
                 MyMutex::MyLock lock(*librawMutex);
+                wait.stop();
 #endif
 
                 // For some cameras like Minolta RD175, the real white level is
@@ -963,6 +974,7 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
                 // back in case it has changed.
                 libraw->imgdata.color.maximum = maximum;
 
+                rawperf::Timer t(filename.raw(), "raw_unpack");
                 err = libraw->unpack();
             }
             if (err) {
@@ -1003,9 +1015,12 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
                 }
             } else {
 #ifdef LIBRAW_USE_OPENMP
+                rawperf::Timer wait(filename.raw(), "libraw_lock_wait");
                 MyMutex::MyLock lock(*librawMutex);
+                wait.stop();
 #endif
                 float_raw_image = nullptr;
+                rawperf::Timer t(filename.raw(), "raw_to_image");
                 err = libraw->raw2image();
                 if (err) {
                     return err;
