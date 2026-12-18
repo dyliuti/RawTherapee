@@ -299,7 +299,7 @@ fi
 echo "[collect] Runtime resources ..."
 RTDATA_DIR="$RT_DIR/rtdata"
 
-for dir in dcpprofiles iccprofiles profiles; do
+for dir in dcpprofiles external iccprofiles profiles; do
     [[ -d "$RTDATA_DIR/$dir" ]] && cp -r "$RTDATA_DIR/$dir" "$OUTPUT_DIR/resource/"
 done
 

@@ -273,7 +273,7 @@ static inline std::string to_lowercase(const std::string& str) {
 }
 
 static std::map<std::string, std::string> find_dcp_files(const std::string& directory_path) {
-    static std::map<std::string, std::string> file_map;
+    std::map<std::string, std::string> file_map;
     GFile* directory = g_file_new_for_path(directory_path.c_str());
     GError* error = nullptr;
 
@@ -3593,13 +3593,17 @@ static int rawengine_init_impl(const char* explicit_resource_path) {
 
     TIFFSetWarningHandler(nullptr);
 
-    // 扫描外部 DCP
-    external_dcp_map() = find_dcp_files(externalPath.raw());
+    // 资源包的 external/ 优先。保留旧部署路径，但不能因其中已有一份 DCP
+    // 就跳过整个 external/；对每个文件名合并，资源包同名项优先。
     const Glib::ustring externalSubdir = Glib::build_filename(argv0, "external");
-    // CR2 亮度偏暗修复：当 externalPath 未命中 DCP 时，继续扫描 bin/external。
-    // 这样可命中 Canon * Standard.dcp，避免回退到默认色彩参数导致整体偏暗。
-    if (external_dcp_map().empty() && Glib::file_test(externalSubdir, Glib::FILE_TEST_IS_DIR)) {
-        external_dcp_map() = find_dcp_files(externalSubdir.raw());
+    auto& externalDcps = external_dcp_map();
+    externalDcps.clear();
+    if (Glib::file_test(externalSubdir, Glib::FILE_TEST_IS_DIR)) {
+        externalDcps = find_dcp_files(externalSubdir.raw());
+    }
+    if (externalPath != externalSubdir && Glib::file_test(externalPath, Glib::FILE_TEST_IS_DIR)) {
+        auto legacyDcps = find_dcp_files(externalPath.raw());
+        externalDcps.merge(legacyDcps);
     }
 
 #ifndef _WIN32
@@ -3769,29 +3773,43 @@ static bool rawengine_fallback_crop(rtengine::InitialImage* ii, bool crop_enable
 // 撤销所有影调与外观相关项——机型 tone 曲线/expcomp/直方图匹配、DCP HueSatMap/LookTable/
 // tone/BaselineExposureOffset——并统一用相机 as-shot 白平衡与 Standard DCP。
 // 这些都由调用方在场景线性域按 DCP/元数据施加，保证所有机型同一套通用流程。
-static void apply_scene_linear_params(const DecodeCtx& c, rtengine::procparams::ProcParams& p)
+static bool bind_scene_linear_dcp(const DecodeCtx& c, rtengine::RawImageSource& src,
+                                  rtengine::procparams::ColorManagementParams& icm)
 {
-    p.raw.sceneLinearDng = true;
-    // DCP 按 ppp 的机型规范名选取（EXIF 型号如 "Canon EOS R5m2"/"NIKON Z6_3" 由注册表映射到
-    // "Canon EOS R5 Mark II"/"Nikon Z 6 3"），同名多修订时取最高修订（"Standard v2"），
-    // 与 ppp find_dcp_profile 一致；无注册表命中时退回 make+model 精确匹配。
-    bool bound = false;
-    if (c.externalDcp && c.ii) {
-        const auto* src = dynamic_cast<rtengine::RawImageSource*>(c.ii->getImageSource());
-        const ppp_compat::SceneLinearLevels* lv = src ? src->sceneLinearLevels() : nullptr;
-        if (lv && !lv->canonicalCamera.empty()) {
-            const std::string base = to_lowercase(lv->canonicalCamera + " Standard");
-            for (int v = 1; v <= 9; ++v) {
+    src.setSceneLinearMode(true);
+    if (c.externalDcp) {
+        const auto tryStandard = [&](const std::string& camera) {
+            const std::string base = to_lowercase(camera + " Standard");
+            for (int v = 9; v >= 1; --v) {
                 const std::string name = v == 1 ? base + ".dcp" : base + " v" + std::to_string(v) + ".dcp";
                 auto it = c.externalDcp->find(name);
                 if (it != c.externalDcp->end()) {
-                    p.icm.inputProfile = it->second;
-                    bound = true;
+                    icm.inputProfile = it->second;
+                    if (src.sceneLinearDcpUsable(icm)) {
+                        return true;
+                    }
                 }
             }
+            return false;
+        };
+        const auto* levels = src.sceneLinearLevels();
+        const std::string exifCamera = c.make + " " + c.model;
+        if (levels && !levels->canonicalCamera.empty() && tryStandard(levels->canonicalCamera)) {
+            return true;
+        }
+        if ((!levels || to_lowercase(levels->canonicalCamera) != to_lowercase(exifCamera))
+            && tryStandard(exifCamera)) {
+            return true;
         }
     }
-    if (!bound) try_bind_dcp_exact(c, p);
+    // 使用 RT 的机型短名和别名，由 DCPStore 查 dcpprofiles；不能回退到 ICC/相机矩阵。
+    icm.inputProfile = "(cameraICC)";
+    return src.sceneLinearDcpUsable(icm);
+}
+
+static bool apply_scene_linear_params(const DecodeCtx& c, rtengine::procparams::ProcParams& p)
+{
+    p.raw.sceneLinearDng = true;
     p.icm.workingProfile = "ProPhoto";
     p.icm.toneCurve = false;
     p.icm.applyHueSatMap = false;
@@ -3805,6 +3823,8 @@ static void apply_scene_linear_params(const DecodeCtx& c, rtengine::procparams::
     p.toneCurve.fromHistMatching = false;
     p.toneCurve.autoexp = false;
     p.toneCurve.expcomp = 0.0;
+    auto* src = c.ii ? dynamic_cast<rtengine::RawImageSource*>(c.ii->getImageSource()) : nullptr;
+    return src && bind_scene_linear_dcp(c, *src, p.icm);
 }
 
 // 解码实现：decode/session 共用加载、规则、镜头、去马赛克和 job 装配。
@@ -3894,8 +3914,9 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
         rawperf::Timer t(perf_file, "rules");          // 规则匹配 + 参数装配（含 DCP 查找）
         const auto _s = rawperf::Clock::now();
         apply_rules(ctx, currentParams);
-        if (session && session->color_pipeline == RTE_COLOR_PIPELINE_SCENE_LINEAR_DNG) {
-            apply_scene_linear_params(ctx, currentParams);
+        if (session && session->color_pipeline == RTE_COLOR_PIPELINE_SCENE_LINEAR_DNG
+            && !apply_scene_linear_params(ctx, currentParams)) {
+            return -2;
         }
 
         // 用户传入镜头参数时，覆盖规则系统设置的镜头校正
@@ -4516,7 +4537,7 @@ extern "C" int RAWENGINE_API rte_raw_get_as_shot_white(const char* filename,
         // 场景线性管线：与 source session 同一套 DCP 选取与相机校准，as-shot 与会话一致。
         const bool sceneLinear =
             options && options->color_pipeline == RTE_COLOR_PIPELINE_SCENE_LINEAR_DNG;
-        if (sceneLinear) apply_scene_linear_params(ctx, params);
+        if (sceneLinear && !apply_scene_linear_params(ctx, params)) return -2;
         apply_lens_override(options ? options->lens : nullptr, params);
         // Mirror the session contract: only the ProPhoto working pipeline is
         // supported, so the resolved DCP matches what the render would use.

@@ -157,7 +157,7 @@ fi
 
 # Runtime resources (color/camera tables), same set as build_ios.sh.
 RTDATA_DIR="$RT_DIR/rtdata"
-for dir in dcpprofiles iccprofiles profiles; do
+for dir in dcpprofiles external iccprofiles profiles; do
     [[ -d "$RTDATA_DIR/$dir" ]] && cp -R "$RTDATA_DIR/$dir" "$OUTPUT_DIR/resource/"
 done
 for file in cammatrices.json dcraw.json rt.json; do

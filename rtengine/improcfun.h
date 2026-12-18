@@ -206,10 +206,11 @@ enum class BlurType {
     bool needsTransform(int oW, int oH, int rawRotationDeg, const FramesMetaData *metadata) const;
     bool needsPCVignetting() const;
     // source session 预览模式专用：镜头校正（畸变/lensfun/色差/暗角）允许在缩放画布上跑；
-    // 旋转/透视/缩放/渐变/LCP/元数据等复杂几何仍需拒绝。
+    // 旋转/透视/渐变/LCP/元数据等复杂几何仍需拒绝；缩放由
+    // source session 的 stage_early_resize() 专门处理，不能在这里拒绝。
     bool needsComplexGeometry() const
     {
-        return needsRotation() || needsPerspective() || needsScaleAny()
+        return needsRotation() || needsPerspective()
             || needsGradient() || needsLCP() || needsMetadata();
     }
 

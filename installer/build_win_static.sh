@@ -128,7 +128,7 @@ cp "$RT_DIR/external/libraw/libraw"/*.h "$OUTPUT_DIR/include/libraw/"
 
 # ---------- 运行时资源 ----------
 RTDATA_DIR="$RT_DIR/rtdata"
-for dir in dcpprofiles iccprofiles profiles; do
+for dir in dcpprofiles external iccprofiles profiles; do
     [[ -d "$RTDATA_DIR/$dir" ]] && cp -R "$RTDATA_DIR/$dir" "$OUTPUT_DIR/resource/"
 done
 for f in cammatrices.json dcraw.json rt.json; do

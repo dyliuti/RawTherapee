@@ -258,7 +258,10 @@ public:
     const DCPProfile::CameraCalibration* sceneLinearCalibration(DCPProfile::CameraCalibration& storage) const;
     // 无 getImage 的元数据查询（rte_raw_get_as_shot_white）显式进入场景线性模式，使相机校准生效。
     void setSceneLinearMode(bool on) { sceneLinear_ = on; }
+    bool sceneLinearDcpUsable(const procparams::ColorManagementParams &cmp);
 private:
+    bool sceneLinearDcpTransform(const procparams::ColorManagementParams &cmp,
+                                 double white[2], double cameraWhite[3], double transform[9]);
     bool sceneLinear_ = false;
     bool sceneLinearTargetValid_ = false;
     double sceneLinearTarget_[2] = {0, 0};

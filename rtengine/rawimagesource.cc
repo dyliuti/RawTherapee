@@ -1635,12 +1635,14 @@ bool RawImageSource::getSceneLinearState(double white_xy[2], double camera_white
     return true;
 }
 
-bool RawImageSource::convertSceneLinearDng(Imagefloat* image, const ColorManagementParams &cmp)
+bool RawImageSource::sceneLinearDcpTransform(const ColorManagementParams &cmp,
+                                           double white[2], double cameraWhite[3], double t[9])
 {
-    sceneLinearDone_ = false;
     DCPProfileApplyState as;
     DCPProfile* dcp = getDCP(cmp, as);
-    double white[2];
+    if (!dcp) {
+        return false;
+    }
     if (sceneLinearTargetValid_) {
         white[0] = sceneLinearTarget_[0];
         white[1] = sceneLinearTarget_[1];
@@ -1650,21 +1652,40 @@ bool RawImageSource::convertSceneLinearDng(Imagefloat* image, const ColorManagem
     double m[9];
     DCPProfile::CameraCalibration calStorage;
     const DCPProfile::CameraCalibration* cal = sceneLinearCalibration(calStorage);
-    if (!dcp || !dcp->cameraToWorkingMatrix({white[0], white[1]}, cmp.workingProfile, 0, m, cal)) {
+    if (!dcp->cameraToWorkingMatrix({white[0], white[1]}, cmp.workingProfile, 0, m, cal)) {
         return false;
     }
     // cameraToWorkingMatrix 期望已按相机中性点 CW 平衡的输入（cam/CW）；乘 min(CW) 使最不敏感
     // 通道的饱和点落在 1（等价 pomraw 的 headroom 除法），整体保持线性、不裁剪。
     const std::array<double, 3> cw = dcp->cameraNeutralForWhite({white[0], white[1]}, 0, cal);
     const double cwMin = std::min({cw[0], cw[1], cw[2]});
-    if (!(cwMin > 0.0)) {
+    if (!(cwMin > 0.0) || !std::all_of(cw.begin(), cw.end(), [](double v) { return std::isfinite(v); })) {
         return false;
     }
-    double t[9];
     for (int i = 0; i < 3; ++i) {
+        cameraWhite[i] = cw[i];
         for (int j = 0; j < 3; ++j) {
             t[i * 3 + j] = m[i * 3 + j] * cwMin / cw[j];
+            if (!std::isfinite(t[i * 3 + j])) {
+                return false;
+            }
         }
+    }
+    return true;
+}
+
+bool RawImageSource::sceneLinearDcpUsable(const ColorManagementParams &cmp)
+{
+    double white[2], cameraWhite[3], transform[9];
+    return sceneLinearDcpTransform(cmp, white, cameraWhite, transform);
+}
+
+bool RawImageSource::convertSceneLinearDng(Imagefloat* image, const ColorManagementParams &cmp)
+{
+    sceneLinearDone_ = false;
+    double white[2], cw[3], t[9];
+    if (!sceneLinearDcpTransform(cmp, white, cw, t)) {
+        return false;
     }
     const float t00 = t[0], t01 = t[1], t02 = t[2], t10 = t[3], t11 = t[4], t12 = t[5],
                 t20 = t[6], t21 = t[7], t22 = t[8];

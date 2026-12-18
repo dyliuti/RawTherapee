@@ -162,11 +162,12 @@ public:
                 // 画面，finish 不再重复裁切。
                 int outw, outh;
                 const double scale = ipf_p->resizeScale(&params, fw, fh, outw, outh);
-                // Until scaled geometry is validated, reject it explicitly.
                 // needsTransform also covers metadata/LCP/lensfun and spatial
                 // effects, not just manual rotation/distortion. EXIF/coarse
                 // orientation is already applied by stage_init/getImage.
-                // 验证实验：放行镜头校正（畸变/lensfun/色差/暗角），仅拒绝旋转/透视/缩放/渐变等复杂几何。
+                // Allow scale (stage_early_resize handles it) and lens
+                // correction, but reject geometry that cannot be safely
+                // resampled in the source plane.
                 if (!source_preview::supported(scale, ipf_p->needsComplexGeometry(), false)
                     || params.framing.enabled || params.locallab.enabled) {
                     errorCode = -2;

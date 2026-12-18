@@ -117,7 +117,7 @@ fi
 
 # Resources (color/camera tables).
 RTDATA_DIR="$RT_DIR/rtdata"
-for d in dcpprofiles iccprofiles profiles; do
+for d in dcpprofiles external iccprofiles profiles; do
     [[ -d "$RTDATA_DIR/$d" ]] && cp -R "$RTDATA_DIR/$d" "$OUTPUT_DIR/resource/"
 done
 for f in cammatrices.json dcraw.json rt.json; do

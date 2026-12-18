@@ -294,7 +294,7 @@ Copy-Item "$rt\external\libraw\libraw\*.h" "$out\include\libraw\" -Force
 
 # ---------- runtime resources ----------
 $rtdata = Join-Path $rt "rtdata"
-foreach ($d in @("dcpprofiles", "iccprofiles", "profiles", "languages")) {
+foreach ($d in @("dcpprofiles", "external", "iccprofiles", "profiles", "languages")) {
     if (Test-Path "$rtdata\$d") { Copy-Item "$rtdata\$d" $out\resource -Recurse -Force }
 }
 foreach ($f in @("cammatrices.json", "dcraw.json", "rt.json")) {
