@@ -7,6 +7,7 @@
  */
 
 #include <algorithm>
+#include <cstdlib>
 #ifdef _MSC_VER
 #include <string.h>
 #ifndef strcasecmp
@@ -30,6 +31,8 @@
 #include "camconst.h"
 #include "utils.h"
 #include "rtengine.h"
+#include "ppp_compat/jpegxs/decoder.h"
+
 
 
 namespace
@@ -974,12 +977,60 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
                 // back in case it has changed.
                 libraw->imgdata.color.maximum = maximum;
 
-                rawperf::Timer t(filename.raw(), "raw_unpack");
-                err = libraw->unpack();
+                // LibRaw 0.22 only supports Nikon Z8/Z9 standard compression;
+                // its nikon_he_load_raw is a placeholder that always throws.
+                // Decode the Nikon HE/HE* JPEG-XS codestream directly into
+                // LibRaw's rawdata buffer, matching what unpack() would have
+                // produced so raw2image() and the rest of the pipeline remain
+                // unchanged.
+                bool decodedHeNef = false;
+                const auto &id = libraw->imgdata.idata;
+                if (!id.dng_version &&
+                    (libraw->imgdata.makernotes.nikon.NEFCompression == 13 ||
+                     libraw->imgdata.makernotes.nikon.NEFCompression == 14)) {
+                    auto dec = pomraw::jpegxs::decodeNefFile(filename.raw());
+                    auto &S = libraw->imgdata.sizes;
+                    if (dec.ok && dec.width == static_cast<int>(S.raw_width) &&
+                        dec.height == static_cast<int>(S.raw_height)) {
+                        if (!S.raw_pitch) {
+                            S.raw_pitch = S.raw_width * 2;
+                        }
+                        const std::size_t pitchSamples = S.raw_pitch / sizeof(std::uint16_t);
+                        auto &rdw = libraw->imgdata.rawdata;
+                        if (rdw.raw_alloc) {
+                            free(rdw.raw_alloc);
+                            rdw.raw_alloc = nullptr;
+                        }
+                        const std::size_t allocSamples =
+                            pitchSamples * (static_cast<std::size_t>(S.raw_height) + 8);
+                        rdw.raw_alloc = malloc(allocSamples * sizeof(std::uint16_t));
+                        if (!rdw.raw_alloc) {
+                            err = LIBRAW_UNSUFFICIENT_MEMORY;
+                        } else {
+                            rdw.raw_image = static_cast<std::uint16_t*>(rdw.raw_alloc);
+                            memset(rdw.raw_image, 0, allocSamples * sizeof(std::uint16_t));
+                            for (int y = 0; y < dec.height; ++y) {
+                                memcpy(rdw.raw_image + static_cast<std::size_t>(y) * pitchSamples,
+                                       dec.mosaic.data() + static_cast<std::size_t>(y) * dec.width,
+                                       static_cast<std::size_t>(dec.width) * sizeof(std::uint16_t));
+                            }
+                            memcpy(&rdw.sizes, &libraw->imgdata.sizes, sizeof(rdw.sizes));
+                            memcpy(&rdw.color, &libraw->imgdata.color, sizeof(rdw.color));
+                            memcpy(&rdw.iparams, &libraw->imgdata.idata, sizeof(rdw.iparams));
+                            libraw->imgdata.progress_flags |= LIBRAW_PROGRESS_LOAD_RAW;
+                            decodedHeNef = true;
+                        }
+                    }
+                }
+
+                if (!decodedHeNef) {
+                    err = libraw->unpack();
+                }
             }
             if (err) {
                 return err;
             }
+
 
             // Update white level in case LibRaw::unpack() read a new value.
             maximum = libraw->imgdata.color.maximum;

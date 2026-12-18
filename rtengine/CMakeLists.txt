@@ -167,7 +167,8 @@ endif()
 file(GLOB POMRAW_COMPAT_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/ppp_compat/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ppp_compat/*.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/ppp_compat/generated/*.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/ppp_compat/generated/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ppp_compat/jpegxs/*.cpp)
 list(APPEND RTENGINESOURCEFILES ${POMRAW_COMPAT_SOURCES})
 add_library(rtengine STATIC "${RTENGINESOURCEFILES}")
 target_include_directories(rtengine PRIVATE
