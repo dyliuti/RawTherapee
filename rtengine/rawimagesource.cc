@@ -730,6 +730,11 @@ void RawImageSource::getWBMults(const ColorTemp &ctemp, const RAWParams &raw, st
     }
 
     // adjust gain so the maximum raw value of the least scaled channel just hits max
+    if (const auto* lv = sceneLinearLevels(); lv && lv->hasBakedWb && ctemp.getTemp() >= 0) {
+        rm *= lv->bakedGain[0];
+        gm *= lv->bakedGain[1];
+        bm *= lv->bakedGain[2];
+    }
     const float new_pre_mul[4] = { ri->get_pre_mul(0) / rm, ri->get_pre_mul(1) / gm, ri->get_pre_mul(2) / bm, ri->get_pre_mul(3) / gm };
     float new_scale_mul[4];
 
@@ -911,6 +916,11 @@ void RawImageSource::getImage(const ColorTemp &ctemp, int tran, Imagefloat* imag
         ctemp.getMultipliers(r, g, b);
         wbMul2Camera(r, g, b);
 
+        if (const auto* lv = sceneLinearLevels(); lv && lv->hasBakedWb) {
+            r /= lv->bakedGain[0];
+            g /= lv->bakedGain[1];
+            b /= lv->bakedGain[2];
+        }
         rm *= r;
         gm *= g;
         bm *= b;
@@ -1295,6 +1305,27 @@ bool RawImageSource::getRawWhiteBalance(const ColorManagementParams &cmp, const 
     double n_as[3], n_tg[3];
     DCPProfileApplyState st;
     DCPProfile *dcp = getDCP(cmp, st);
+    if (const auto* lv = sceneLinearLevels(); sceneLinear_ && lv && lv->hasBakedWb) {
+        // Use the same headroom and effective gains as a fresh render. The
+        // WB picker, in contrast, needs the physical (unmodified) neutral.
+        double from[9], to[9], cw[3];
+        if (!dcp || !sceneTransformAtWhite(*dcp, cmp, {as_shot[0], as_shot[1]}, cw, from) ||
+            !sceneTransformAtWhite(*dcp, cmp, {target_xy[0], target_xy[1]}, cw, to)) {
+            return false;
+        }
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) C_as[i][j] = from[3 * i + j];
+        inverse33(C_as, inv_as);
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                double v = 0;
+                for (int k = 0; k < 3; ++k) v += to[3 * i + k] * inv_as[k][j];
+                if (!std::isfinite(v)) return false;
+                out_transform[3 * i + j] = v;
+            }
+        }
+        return true;
+    }
     if (dcp) {
         if (!dcp->cameraToWorkingMatrix({as_shot[0], as_shot[1]}, ws, 0, &C_as[0][0]) ||
             !dcp->cameraToWorkingMatrix({target_xy[0], target_xy[1]}, ws, 0, &C_tg[0][0])) {
@@ -1649,15 +1680,29 @@ bool RawImageSource::sceneLinearDcpTransform(const ColorManagementParams &cmp,
     } else if (!getAsShotWhiteXy(cmp, white)) {
         return false;
     }
+    return sceneTransformAtWhite(*dcp, cmp, {white[0], white[1]}, cameraWhite, t);
+}
+
+bool RawImageSource::sceneTransformAtWhite(DCPProfile& dcp, const ColorManagementParams& cmp,
+                                           const std::array<double, 2>& white, double cameraWhite[3], double t[9]) const
+{
     double m[9];
     DCPProfile::CameraCalibration calStorage;
     const DCPProfile::CameraCalibration* cal = sceneLinearCalibration(calStorage);
-    if (!dcp->cameraToWorkingMatrix({white[0], white[1]}, cmp.workingProfile, 0, m, cal)) {
+    if (!dcp.cameraToWorkingMatrix(white, cmp.workingProfile, 0, m, cal)) {
         return false;
     }
     // cameraToWorkingMatrix 期望已按相机中性点 CW 平衡的输入（cam/CW）；乘 min(CW) 使最不敏感
     // 通道的饱和点落在 1（等价 pomraw 的 headroom 除法），整体保持线性、不裁剪。
-    const std::array<double, 3> cw = dcp->cameraNeutralForWhite({white[0], white[1]}, 0, cal);
+    auto cw = dcp.cameraNeutralForWhite(white, 0, cal);
+    if (const auto* lv = sceneLinearLevels(); sceneLinear_ && lv && lv->hasBakedWb) {
+        // The input is diag(bakedGain) * sensorRGB. Only change the diagonal
+        // of the pixel transform; the profile illuminant remains the real xy.
+        for (int i = 0; i < 3; ++i) cw[i] *= lv->bakedGain[i];
+        const double mx = *std::max_element(cw.begin(), cw.end());
+        if (!(mx > 0) || !std::isfinite(mx)) return false;
+        for (auto& value : cw) value /= mx;
+    }
     const double cwMin = std::min({cw[0], cw[1], cw[2]});
     if (!(cwMin > 0.0) || !std::all_of(cw.begin(), cw.end(), [](double v) { return std::isfinite(v); })) {
         return false;

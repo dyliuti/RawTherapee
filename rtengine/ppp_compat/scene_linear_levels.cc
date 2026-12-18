@@ -224,8 +224,23 @@ SceneLinearLevels ResolveSceneLinearLevels(const LevelInputs& in) {
     if (formatFamily == "nikon_nef") {
         if (const auto nominal = read_nikon_nominal_iso(in.path)) out.iso = *nominal;
     }
-    if (formatFamily == "sony_arw") {
+    const bool sonyRgb = in.sonyYcbcr && in.preDemosaiced && !in.dng;
+    if (formatFamily == "sony_arw" || sonyRgb) {
         TiffMetadataReader reader(in.path);
+        if (sonyRgb) {
+            // 0x7039 = as-shot gain / gain already applied during encoding.
+            // If the optional ratio is absent/invalid, assume unity residual,
+            // never apply the full as-shot gain a second time.
+            const auto ratio = reader.rational_triple(0x7039u)
+                .value_or(std::array<double, 3>{{1, 1, 1}});
+            if (std::all_of(in.asShotGain.begin(), in.asShotGain.end(),
+                            [](double x) { return x > 0 && std::isfinite(x); })) {
+                r.hasBakedWb = true;
+                for (int c = 0; c < 3; ++c) {
+                    r.bakedGain[c] = (in.asShotGain[c] / in.asShotGain[1]) * (ratio[1] / ratio[c]);
+                }
+            }
+        }
         if (const auto wl = reader.dng_white_level_tag()) {
             out.sonyDngWhiteLevel = *wl;
             out.hasSonyDngWhiteLevel = true;
@@ -330,6 +345,10 @@ SceneLinearLevels ResolveSceneLinearLevels(const LevelInputs& in) {
     float W = r.hasLinearizationWhite ? float(r.linearizationWhite) : r.white[0];
     if (!(W > r.maximumBlack) && r.white[0] > r.maximumBlack) W = r.white[0];
     r.stage2White = W;
+    // Sony YCbCr linear_max is the usable span, not an absolute sensor white.
+    if (sonyRgb && in.linearMax[0] > 0 && std::isfinite(in.linearMax[0])) {
+        r.stage2White = r.maximumBlack + in.linearMax[0];
+    }
     return r;
 }
 

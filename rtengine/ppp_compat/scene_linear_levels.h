@@ -20,6 +20,8 @@ struct LevelInputs {
     int rawHeight = 0;
     bool dng = false;
     bool preDemosaiced = false;  // sRAW/mRAW/linear DNG
+    bool sonyYcbcr = false;     // decoder reports WB already applied
+    std::array<double, 3> asShotGain{{0, 0, 0}};
     unsigned black = 0;
     std::vector<unsigned> cblack; // LibRaw color.cblack 全量
     std::array<float, 4> linearMax{{0, 0, 0, 0}};
@@ -35,6 +37,10 @@ struct LevelInputs {
 };
 
 struct SceneLinearLevels {
+    // WB already in the decoded RGB, relative to green. Keep the original
+    // as-shot neutral for DCP interpolation, the UI and neutral picking.
+    bool hasBakedWb = false;
+    std::array<double, 3> bakedGain{{1, 1, 1}};
     bool cameraKnown = false;
     std::string canonicalCamera;
     std::string formatFamily;

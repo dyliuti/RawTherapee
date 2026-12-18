@@ -2012,7 +2012,7 @@ void build_rules() {
 
                 try_bind_dcp_exact(c, p);
                 std::printf("inputProfile = %s\n", p.icm.inputProfile.c_str());
-                p.wb.enabled = false;
+                // RawImageSource now removes the baked component of Camera WB.
                 p.icm.toneCurve = true;
                 p.icm.applyHueSatMap = true;
                 p.icm.applyLookTable = true;
@@ -2550,7 +2550,6 @@ void build_rules() {
                 p.distortion.amount = 0.0;
 
                 try_bind_dcp_exact(c, p);
-                p.wb.enabled = false;
                 p.icm.toneCurve = true;
                 p.icm.applyHueSatMap = true;
                 p.icm.applyLookTable = true;
@@ -2928,7 +2927,6 @@ void build_rules() {
 
                 try_bind_dcp_exact(c, p);
                 // std::printf("inputProfile = %s\n", p.icm.inputProfile.c_str());
-                p.wb.enabled = false;
                 p.icm.toneCurve = true;
                 p.icm.applyHueSatMap = true;
                 p.icm.applyLookTable = true;

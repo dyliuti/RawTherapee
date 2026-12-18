@@ -1,5 +1,5 @@
 // ppp(pomraw) TiffMetadataReader，原样摘自 pomraw/src/raw_decoder.cpp（见 README.md 的 commit），
-// 仅把 native_path(path) 换成 path、补上 Rect。供场景线性管线读取 RAW 私有 TIFF/MakerNote 标签。
+// 供场景线性管线读取 RAW 私有 TIFF/MakerNote 标签。RT 文件名为 UTF-8。
 #pragma once
 
 #include <algorithm>
@@ -9,6 +9,9 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 #include <limits>
 #include <optional>
 #include <string>
@@ -56,7 +59,11 @@ public:
     explicit TiffMetadataReader(
         const std::string& path,
         bool acceptPanasonicMagic = false)
+#ifdef _WIN32
+        : input_(std::filesystem::u8path(path), std::ios::binary)
+#else
         : input_(path, std::ios::binary)
+#endif
     {
         if (!input_) return;
         input_.seekg(0, std::ios::end);

@@ -267,20 +267,10 @@ public:
         if (!std::isfinite(w[0]) || !std::isfinite(w[1]) || !(w[1] > 0.0)) {
             return false;
         }
-        DCPProfile::CameraCalibration calStorage;
-        const DCPProfile::CameraCalibration* cal = raw->sceneLinearCalibration(calStorage);
-        const std::array<double, 3> cw = dcp->cameraNeutralForWhite(w, 0, cal);
-        const double cwMin = std::min({cw[0], cw[1], cw[2]});
-        double m[9];
-        if (!(cwMin > 0.0) || !dcp->cameraToWorkingMatrix(w, icm.workingProfile, 0, m, cal)) {
+        if (!raw->sceneTransformAtWhite(*dcp, icm, w, out.cameraWhite, out.cameraToWorking)) {
             return false;
         }
-        for (int i = 0; i < 3; ++i) {
-            out.cameraWhite[i] = cw[i];
-            for (int j = 0; j < 3; ++j) {
-                out.cameraToWorking[i * 3 + j] = m[i * 3 + j] * cwMin / cw[j];
-            }
-        }
+        const double cwMin = *std::min_element(out.cameraWhite, out.cameraWhite + 3);
         out.whiteXy[0] = w[0];
         out.whiteXy[1] = w[1];
         out.headroomEv = std::log2(1.0 / cwMin);

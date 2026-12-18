@@ -6,6 +6,7 @@
  *  Created on: 20/nov/2010
  */
 
+#include <algorithm>
 #ifdef _MSC_VER
 #include <string.h>
 #ifndef strcasecmp
@@ -1860,6 +1861,20 @@ void rtengine::RawImage::captureSceneLinearLevelInputs()
     in.rawHeight = d.sizes.raw_height;
     in.dng = d.idata.dng_version != 0;
     in.preDemosaiced = d.idata.filters == 0;
+    // Unlike Bayer, Sony YCbCr unpacks to partially balanced RGB in a
+    // different DN domain. Do not infer this from a model or file extension.
+    if (!in.dng && in.preDemosaiced && d.idata.colors == 3) {
+        const char* unpacker = libraw->unpack_function_name();
+        in.sonyYcbcr = unpacker && !strcmp(unpacker, "sony_ycbcr_load_raw()");
+    }
+    if (in.sonyYcbcr) {
+        // Model-level constants describe the sensor, not the decoded RGB.
+        RT_blacklevel_from_constant = ThreeValBool::F;
+        RT_whitelevel_from_constant = ThreeValBool::F;
+        black = d.color.black;
+        std::copy_n(d.color.cblack, 6, cblack);
+        std::copy_n(cam_mul, 3, in.asShotGain.begin());
+    }
     in.black = d.color.black;
     in.cblack.assign(std::begin(d.color.cblack), std::end(d.color.cblack));
     for (int i = 0; i < 4; ++i) {
