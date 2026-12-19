@@ -46,6 +46,7 @@ if (-not (Test-Path "$basePrefix\lib")) { throw "dep prefix missing: $basePrefix
 # Libraries ImgDecodec links itself (lib/imgdecode/CMakeLists.txt IMGDECODEC_WIN_LIBS
 # plus zlibimport). Names are the prefix's archives of the same projects.
 $sharedArchives = @("exiv2.lib", "lcms2.lib", "tiff.lib", "tiffxx.lib", "jpeg-static.lib",
+    "turbojpeg-static.lib", "turbojpeg.lib", "jpeg.lib",
     "libexpatMD.lib", "expat.lib", "zlibstatic.lib", "z.lib", "zlib.lib")
 # ImgDecodec's third-party link line minus libraw (RT carries its own LibRaw).
 $peArchives = @("avcodec", "avdevice", "avfilter", "avformat", "avutil", "bz2", "de265",
@@ -160,6 +161,7 @@ $args = @(
     "-DPKG_CONFIG_ARGN=--static",
     "-DRAWENGINE_ONLY=ON",
     "-DRAWENGINE_STATIC=ON",
+    "-DRAWENGINE_REQUIRE_JPEG80=ON",
     "-DBUILD_SHARED=OFF",
     "-DWITH_SYSTEM_LIBRAW=ON",
     "-DWITH_SYSTEM_FMT=OFF",

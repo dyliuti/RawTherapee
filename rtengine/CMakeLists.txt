@@ -422,6 +422,11 @@ endif()
 # Link against the static rtengine lib to resolve all engine symbols called by
 # raw_engine.cc. Only the dllexport-marked functions become DLL exports.
 target_link_libraries(rawengine PRIVATE rtengine)
+if(ANDROID AND NOT RAWENGINE_STATIC)
+    # Keep bundled static dependencies (libjpeg/libtiff/etc.) internal: ImgDecodec
+    # is the single JPEG/TIFF provider in the Android app.
+    target_link_options(rawengine PRIVATE "LINKER:--exclude-libs,ALL")
+endif()
 install(TARGETS rawengine DESTINATION "${BINDIR}")
 
 option(BUILD_RTE_COLD_OPEN_PROBE "Build the standalone RAW source cold-open probe" OFF)
