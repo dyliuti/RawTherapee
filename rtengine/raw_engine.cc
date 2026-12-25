@@ -102,6 +102,9 @@
 #include <vector>
 
 #include <exiv2/exiv2.hpp>
+#ifdef _WIN32
+#include "exiv2_utf8.h"
+#endif
 #include <glibmm/ustring.h>
 #include <libraw/libraw.h>
 
@@ -348,7 +351,11 @@ std::wstring ustring_to_wstring(const Glib::ustring& ustr) {
 #endif
 
 inline std::unique_ptr<Exiv2::Image> open_image_cross(const Glib::ustring& fname) {
-    return std::unique_ptr<Exiv2::Image>(Exiv2::ImageFactory::open(to_u8(fname)));
+#ifdef _WIN32
+    return rtengine::openExifForRead(to_u8(fname));
+#else
+    return Exiv2::ImageFactory::open(to_u8(fname));
+#endif
 }
 
 inline void print_exiv2_kv(const Exiv2::Metadatum& md) {
@@ -511,7 +518,7 @@ bool get_pair_int(const Exiv2::Value& v, int& a, int& b) {
 
 Exiv2::Image::UniquePtr read_exif_image(const Glib::ustring& fname) {
     try {
-        auto imgOut = Exiv2::ImageFactory::open(fname.raw());
+        auto imgOut = open_image_cross(fname);
         if (!imgOut.get()) {
             return Exiv2::Image::UniquePtr();
         }
@@ -1847,27 +1854,23 @@ void build_rules() {
     _model_rules.emplace_back(
         [](const DecodeCtx& c){ return ieq(c.model, "EOS 5D Mark III"); },
         [](const DecodeCtx& c, rtengine::procparams::ProcParams& p){
-            // 先应用 EXIF/MakerNote 裁边（Canon SensorInfo）
-            {
-                const auto fname = c.fname;
-                CropBox cb = read_canon_crop_from_exif(fname);
-                if (cb.ok) {
-                    int sensorW=0, sensorH=0;
-                    get_sensor_full_wh_robust(fname, c.ii, sensorW, sensorH);
-                    if (sensorW > 0 && sensorH > 0) {
-                        const int ori = read_exif_orientation(fname);
-                        int dx,dy,dw,dh, dispFullW,dispFullH;
-                        map_sensor_to_display_roi(ori, sensorW, sensorH,
-                                                  cb.x,cb.y,cb.w,cb.h,
-                                                  dx,dy,dw,dh, dispFullW,dispFullH);
-                        sanitize_crop_even_align(dx,dy,dw,dh, dispFullW,dispFullH);
-
-                        p.resize.enabled = false;
-                        p.crop.enabled  = true;
-                        p.crop.fixratio = false;
-                        p.crop.x = dx - 4; p.crop.y = dy - 4; p.crop.w = dw; p.crop.h = dh;
-                }  
-                } 
+            // SensorInfo 坐标相对完整传感器。先扣除解码时已移除的边距，再转到显示方向。
+            auto* source = dynamic_cast<rtengine::RawImageSource*>(c.ii->getImageSource());
+            const auto* raw = source ? source->activeRawImage() : nullptr;
+            const auto cb = read_canon_crop_from_exif(c.fname);
+            if (raw && cb.ok && cb.w <= raw->get_width() && cb.h <= raw->get_height()) {
+                int x, y, w, h, displayW, displayH;
+                map_sensor_to_display_roi(read_exif_orientation(c.fname), raw->get_width(), raw->get_height(),
+                                          cb.x - raw->sensorLeftMargin(), cb.y - raw->sensorTopMargin(), cb.w, cb.h,
+                                          x, y, w, h, displayW, displayH);
+                const int border = p.raw.bayersensor.border;
+                p.resize.enabled = false;
+                p.crop.enabled = true;
+                p.crop.fixratio = false;
+                p.crop.x = std::max(0, x - border);
+                p.crop.y = std::max(0, y - border);
+                p.crop.w = w;
+                p.crop.h = h;
             }
             // 你原来的 5D4 色彩/曲线逻辑保持不变  4480, 6720     now = 4494  6736
             disable_lens_all(p);
@@ -4012,6 +4015,18 @@ static int rawengine_decode_impl(const char* filename, rte_scale_mode scale,
         }
     }
 
+    // 在报告 original 和创建处理任务前使用同一份有效裁边，避免后续越界截短。
+    auto& crop = currentParams.crop;
+    if (crop.enabled && native_width && native_height && *native_width > 0 && *native_height > 0) {
+        crop.x = std::max(0, crop.x);
+        crop.y = std::max(0, crop.y);
+        crop.w = std::min(crop.w, *native_width - crop.x);
+        crop.h = std::min(crop.h, *native_height - crop.y);
+        crop.enabled = crop.w > 0 && crop.h > 0;
+        if (crop_applied) *crop_applied = crop.enabled;
+        if (crop_x) *crop_x = crop.enabled ? crop.x : 0;
+        if (crop_y) *crop_y = crop.enabled ? crop.y : 0;
+    }
     // original = FULL 分辨率下 crop 后的输出尺寸：无 crop = native；有 crop = crop 矩形。
     // 必须在 fallback 决策之后计算（决策会启用 crop）。
     if (original_width) *original_width = 0;

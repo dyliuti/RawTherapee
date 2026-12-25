@@ -131,6 +131,7 @@ protected:
 public:
     RawImageSource ();
     ~RawImageSource () override;
+    const RawImage* activeRawImage() const { return ri; }
 
     int load(const Glib::ustring &fname) override { return load(fname, false); }
     int load(const Glib::ustring &fname, bool firstFrameOnly);

@@ -1355,6 +1355,9 @@ int RawImage::loadRaw(bool loadData, unsigned int imageNum, bool closeFile, Prog
             printf("color matrix provided by %s\n", (cc && cc->has_dcrawMatrix()) ? "camconst.json" : decoder_name);
         }
 
+        // Preserve the sensor origin before switching to offsets within the unpacked buffer.
+        sensorLeft = left_margin + raw_left_margin;
+        sensorTop = top_margin + raw_top_margin;
         if (adjust_margins) {
             top_margin = raw_top_margin;
             left_margin = raw_left_margin;

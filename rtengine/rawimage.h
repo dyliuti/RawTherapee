@@ -88,6 +88,7 @@ protected:
     int maximum_c4[4];
     Decoder decoder{Decoder::DCRAW};
     std::unique_ptr<LibRaw> libraw;
+    int sensorLeft = 0, sensorTop = 0;
     ppp_compat::SceneLinearLevels sceneLinearLevels;
     bool sceneLinearLevelsValid = false;
     void captureSceneLinearLevelInputs();
@@ -100,6 +101,8 @@ protected:
 public:
 
     static void initCameraConstants(Glib::ustring baseDir);
+    int sensorLeftMargin() const { return sensorLeft; }
+    int sensorTopMargin() const { return sensorTop; }
     std::string get_filename() const
     {
         return filename;

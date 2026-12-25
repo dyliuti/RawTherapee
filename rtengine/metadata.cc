@@ -25,6 +25,10 @@
 #include <set>
 
 #include "metadata.h"
+#ifdef _WIN32
+#include "exiv2_utf8.h"
+#include <utility>
+#endif
 #include "settings.h"
 #include "imagedata.h"
 #include "rtgui/version.h"
@@ -40,6 +44,28 @@ using Exiv2Error = Exiv2::AnyError;
 
 
 namespace rtengine {
+
+#ifdef _WIN32
+// Windows Exiv2 FileIo uses narrow fopen. Keep the UTF-8 mapping alive
+// for as long as MemIo borrows the bytes, without copying the whole RAW.
+Exiv2::Image::UniquePtr openExifForRead(const std::string& path)
+{
+    if (!g_str_is_ascii(path.c_str())) {
+        using Mapping = std::unique_ptr<GMappedFile, decltype(&g_mapped_file_unref)>;
+        struct MappedIo final : Exiv2::MemIo {
+            explicit MappedIo(Mapping file)
+                : Exiv2::MemIo(reinterpret_cast<const Exiv2::byte*>(g_mapped_file_get_contents(file.get())),
+                               g_mapped_file_get_length(file.get())),
+                  mapping(std::move(file)) {}
+            Mapping mapping;
+        };
+        Mapping file(g_mapped_file_new(path.c_str(), FALSE, nullptr), g_mapped_file_unref);
+        if (file)
+            return Exiv2::ImageFactory::open(std::make_unique<MappedIo>(std::move(file)));
+    }
+    return Exiv2::ImageFactory::open(path);
+}
+#endif
 
 extern const Settings *settings;
 
@@ -78,7 +104,11 @@ std::unique_ptr<Exiv2::Image> open_exiv2(const Glib::ustring& fname,
     g_free(ws);
     auto image = Exiv2::ImageFactory::open(wfname);
 #else
+#ifdef _WIN32
+    auto image = check_exif ? openExifForRead(fname.raw()) : Exiv2::ImageFactory::open(Glib::filename_from_utf8(fname));
+#else
     auto image = Exiv2::ImageFactory::open(Glib::filename_from_utf8(fname));
+#endif
 #endif
     image->readMetadata();
     if (!image->good() || (check_exif && image->exifData().empty())) {
